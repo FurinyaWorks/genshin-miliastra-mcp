@@ -12,9 +12,12 @@ import { searchKnowledge, readKnowledge } from './knowledge.mjs';
 import { achievementApplySchema, achievementRoundtripSchema } from './scene/achievements.mjs';
 import { achievementGraphBindingsSchema } from './scene/achievement-graph-bindings.mjs';
 import { issuedAchievementTransferSchema } from './scene/issued-achievement-transfer.mjs';
+import { copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
+import { createNativeSaveSchema } from './scene/native-save-create.mjs';
 import { imageCatalog } from './scene/images.mjs';
 import { applySaveConfigSchema, inspectSaveConfigSchema, validateSaveConfigSchema } from './scene/save-config.mjs';
 import { compareNativeSaveUpgradeSchema } from './scene/native-save-upgrade.mjs';
+import { copyNativeSaveGraphSchema } from './scene/native-save-graph.mjs';
 import { listSceneEntities, removeEntities, listCameras, setCamera, listPrefabs, addPrefab, updatePrefab, addShapePrefab, previewShapes, listRespawnPoints, addRespawnPoint, setPlayerCount, setRevive, listFactions, setFactionHostility, getLevelSettings, setLevelSettings, getTerrain, setTerrain, addGraph, addCreatureSkill, listCreatureSkills, setCreatureLogic, addComponents, listComponents, addProgressBar, addTextBox, addImage, listInterface, addUnitStatus, listUnitStatuses, addEnvironment, listEnvironments, addLight, listClasses, setClass, addSignal, addCardSelector, SIGNAL_PARAMETER_TYPES, signalDeclarationFaults, listSignals, addGlobalTimer, listGlobalTimers, addTimerDisplay, listPresetPoints, addPresetPoint, setSpawn, addCurrency, listCurrencies, addSkill, listSkills, addItem, addShop, listItems, addButton } from './scene-save.mjs';
 import { setClientScript, listClientScripts, addClientUi, addClientTemplate, removeClient, checkClientScripts, getClientUi, CLIENT_SCRIPT_TYPES, CLIENT_FILL_SHAPES } from './scene-save.mjs';
 import { readSimulatorSave, remapLuaNumbers, serverGraphSource } from './simulator-import.mjs';
@@ -585,6 +588,21 @@ register('scene_compare_native_save_upgrade','Compare native save configurations
   compareNativeSaveUpgradeSchema.shape,a=>service.compareNativeSaveUpgrade(a),true);
 register('scene_apply_save_config','Update the one already-registered CNRELWin7.2.0 template with a recognized slot. Set enabled, bind an unassigned entry to an existing registered one-integer structure, or change the bound length between 1 and 2. Publishes a workspace copy after static readback. A matched capacity profile describes an archived measurement; verify the copied file in the editor for its panel state.',
   applySaveConfigSchema.shape,a=>service.applySaveConfig(a));
+register('scene_copy_native_save_registration','Copy an observed CNRELWin7.2.0 enabled single-slot native save registration from a pinned GIL donor into a compatible test GIL with no native save registration. Requires exact input hashes, declared identities and an isolated test-copy confirmation. Verifies the copied registration statically.',
+  copyNativeSaveRegistrationSchema.shape,a=>service.copyNativeSaveRegistration(a));
+register('scene_copy_native_save_graph','Copy the complete native player graph from an official same-level CNRELWin7.2.0 witness into the existing graph slot of an isolated GIL copy. Requires exact input hashes, matching registration, graph identity and player mount. Verifies static bytes and preserves opaque graph fields.',
+  copyNativeSaveGraphSchema.shape,a=>service.copyNativeSaveGraph(a));
+register('scene_build_native_save_graph','Compile trusted Genshin-TS with the existing compiler and lower the native-save-v1 placeholders __MCP_NATIVE_SAVE_READ__ and __MCP_NATIVE_SAVE_WRITE__ using an official CNRELWin7.2.0 witness. Requires exact input hashes, graph identities and a registered integer member binding. A different witness level requires witnessLevelIdentity and matching native registration. Optionally bind existing ordinary achievements from the target with achievementBindings. Returns a verified workspace GIL copy with offline evidence.',{
+  ...copyNativeSaveGraphSchema.shape,
+  witnessLevelIdentity:copyNativeSaveGraphSchema.shape.levelIdentity.optional().describe('Embedded level identity of a witness from a different level. Omit for a same-level witness. levelIdentity always identifies the target.'),
+  witnessGraphId:graphId,
+  protocol:z.literal('native-save-v1'),
+  code:z.string().min(1).max(200000),
+  binding:z.object({templateId:graphId,structId:graphId,member:z.string().min(1).max(200)}).strict(),
+  achievementBindings:achievementGraphBindingsSchema.optional().describe('Ordinary achievement mapping for the exact target GIL. Use achievementSerial with a literal key in a supported stock achievement call.'),
+},a=>service.buildNativeSaveGraph(a));
+register('scene_create_native_save','Create a native player-save candidate in one call from compatible CNRELWin7.2.0 GILs. Pin the target without a native save registration, the official enabled single-slot integer registration donor, and an official typed graph witness by SHA-256 and embedded level identity. Supply trusted Genshin-TS playerGraph code using __MCP_GRAPH_ID__ and __MCP_GRAPH_NAME__ with the native-save-v1 read and write markers. Optionally supply achievementBindings pinned to the original target for its existing ordinary achievements. The tool mounts the graph to the player, optionally adds a button, and publishes one verified workspace GIL after explicit test-copy confirmation. Official import, current capacity, runtime and cross-session persistence require separate evidence.',
+  createNativeSaveSchema.shape,a=>service.createNativeSave(a));
 register('scene_list_preset_points','List the preset points (预设点) of a save: id, name, position, rotation, and which one players start at. Read-only.',{
   mapPath:z.string().optional()
 },a=>listPresetPoints(a),true);

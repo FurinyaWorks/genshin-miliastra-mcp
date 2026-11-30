@@ -7,6 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { applySaveConfig, inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
 import { compareNativeSaveUpgrade } from './scene/native-save-upgrade.mjs';
+import { copyNativeSaveGraph } from './scene/native-save-graph.mjs';
+import { buildNativeSaveGraph } from './scene/native-save-build.mjs';
+import { createNativeSave } from './scene/native-save-create.mjs';
+import { copyNativeSaveRegistration, copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
 import { assertIsolatedSaveWorkspace, publishVerifiedSaveCopy } from './scene/save-copy.mjs';
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject, readSavedGraphs } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
@@ -92,6 +96,7 @@ export class Service {
   capabilities() {return {version:'0.1.0',backend:'genshin-ts@0.2.2',transport:'stdio',workspace:this.workspace,saveRoots:this.saveRoots,editorConnection:inspectEditorConnection(),
     liveWriteEnabled:this.allowLive,supported:['discover_maps','inspect_node_graphs','typescript_logic','compile_gia','preview_injection','copy_apply','backup_restore','node_documentation','scene_search_assets','scene_asset_images','effect_catalog','scene_build_blocks','scene_list_entities','scene_list_prefabs','scene_add_prefab','scene_list_factions','scene_set_faction_hostility','scene_get_level_settings','scene_set_level_settings','scene_get_terrain','scene_set_terrain','scene_add_graph','scene_list_cameras','scene_set_camera',...(process.platform==='win32'?['list_editor_windows','capture_editor_window','focus_editor_window','editor_input','editor_open_map','scene_import_assets','playtest_start','playtest_status']:[]),
       'scene_inspect_save_config','scene_validate_save_config','scene_apply_save_config','scene_compare_native_save_upgrade',
+      'scene_copy_native_save_registration','scene_copy_native_save_graph','scene_build_native_save_graph','scene_create_native_save',
       'scene_inspect_achievements','scene_apply_achievements','scene_copy_issued_achievements','scene_compare_achievement_roundtrip','write_graphs'],
     capture:{platform:'Windows',python:process.env.MILIASTRA_PYTHON||'python',requires:'Python >=3.10 and Pillow >=11.2.1; use requirements-capture.txt',methods:['window (PrintWindow)','screen (foreground visible pixels)'],wgcRequired:false,inputAutomation:true,inputTools:['focus_editor_window','editor_input'],inputKinds:['click','key','text','scroll','drag'],captureIdLifetimeSeconds:120},
     unsupported:['author_terrain','creature_prefabs','creature_patrol (the game drops patrol templates on import since its update of 2026-10-09)','author_ui','draw_paths','publish'],
@@ -404,6 +409,62 @@ export class Service {
   }
   applySaveConfig(args) {
     return applySaveConfig({...args,mapPath:this.assertRead(args.mapPath)},this.workspace);
+  }
+  copyNativeSaveRegistration(args) {
+    const parsed=copyNativeSaveRegistrationSchema.safeParse(args);
+    if(!parsed.success)fail('INVALID_ARGUMENT','Invalid native save registration copy arguments.',{issues:parsed.error.issues});
+    const workspace=assertIsolatedSaveWorkspace(this.workspace);
+    const {target,donor,...request}=parsed.data;
+    return copyNativeSaveRegistration({...request,target:{...target,mapPath:this.assertRead(target.mapPath)},
+      donor:{...donor,mapPath:this.assertRead(donor.mapPath)}},workspace);
+  }
+  copyNativeSaveGraph(args) {
+    return copyNativeSaveGraph({...args,mapPath:this.assertRead(args.mapPath),witnessMapPath:this.assertRead(args.witnessMapPath)},this.workspace);
+  }
+  createNativeSave(args) {
+    return createNativeSave(args,{workspace:this.workspace,resolvePath:file=>this.assertRead(file),
+      buildGraph:(workspace,request)=>new Service({workspace,saveRoots:[],allowLive:false}).buildNativeSaveGraph(request)});
+  }
+  async buildNativeSaveGraph(args) {
+    const {code,protocol,testCopyConfirmed,achievementBindings,...request}=args;
+    if(testCopyConfirmed!==true||protocol!=='native-save-v1')fail('INVALID_ARGUMENT','Native save graph builds require native-save-v1 and explicit test-copy confirmation.');
+    const codeSha256=sha(code);
+    const mapPath=this.assertRead(request.mapPath),witnessMapPath=this.assertRead(request.witnessMapPath);
+    const mapBytes=fs.readFileSync(mapPath);
+    for(const [role,file,expected] of [['target',mapPath,request.sourceSha256],['witness',witnessMapPath,request.witnessSha256]]){
+      const actual=sha(role==='target'?mapBytes:fs.readFileSync(file));
+      if(actual!==expected)fail('NATIVE_SAVE_BUILD_STALE','The GIL differs from the declared source revision.',{role,reason:'sha256-mismatch',actual});
+    }
+    const prepared=achievementBindings===undefined?null:prepareAchievementGraphBindings({
+      mapPath,mapBytes,mapping:achievementBindings,graphs:[{graphId:request.graphId,code}],
+    });
+    const compiledCode=prepared?.graphs[0].code??code,compiledCodeSha256=prepared?sha(compiledCode):codeSha256;
+    const workspace=assertIsolatedSaveWorkspace(this.workspace);
+    const scratch=fs.mkdtempSync(path.join(workspace,'.native-save-build-'));
+    const projectId='graph';
+    let compiledGia,compiledIr;
+    try{
+      const compiler=new Service({workspace:scratch,saveRoots:[workspace,...this.saveRoots],allowLive:false});
+      const project=compiler.createProject({projectId,mapPath,targetGraphId:request.graphId});
+      if(project.sourceSha256!==request.sourceSha256)
+        fail('NATIVE_SAVE_BUILD_STALE','The target changed before compilation.',{role:'target',reason:'sha256-mismatch'});
+      compiler.updateLogic({projectId,code:compiledCode});
+      const build=await compiler.buildProject({projectId});
+      if(build.sourceSha256!==compiledCodeSha256)fail('STALE_BUILD','The compiler used a different native graph source revision.');
+      compiledGia=compiler.getBuild(projectId,build.buildId).gia;
+      // With one source the pinned compiler emits the IR beside the checked GIA.
+      const irPath=build.giaPath.slice(0,-4)+'.json';
+      if(!fs.lstatSync(irPath,{throwIfNoEntry:false})?.isFile())
+        fail('BUILD_FAILED','The compiled GIA has no matching compiler IR.',{stage:'compiled-ir'});
+      compiledIr=fs.readFileSync(irPath);
+    }finally{
+      if(fs.realpathSync(scratch)!==scratch)
+        fail('INVALID_WORKSPACE','The native graph build workspace changed.');
+      fs.rmSync(scratch,{recursive:true,force:true});
+    }
+    const achievementPlan=prepared?{mapping:prepared.mapping,bindings:prepared.graphs[0].bindings}:undefined;
+    return {...buildNativeSaveGraph({...request,mapPath,witnessMapPath,compiledGia,compiledIr,achievementPlan},workspace),codeSha256,
+      ...(prepared?{compiledCodeSha256}:{})};
   }
   // What a server graph can call (nodes.d.ts) and listen to (events-payload.d.ts), parsed once into plain records.
   docIndex() {
