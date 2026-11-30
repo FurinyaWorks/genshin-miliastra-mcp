@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { applySaveConfig, inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
+import { compareNativeSaveUpgrade } from './scene/native-save-upgrade.mjs';
 import { assertIsolatedSaveWorkspace, publishVerifiedSaveCopy } from './scene/save-copy.mjs';
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject, readSavedGraphs } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
@@ -89,6 +91,7 @@ export class Service {
   }
   capabilities() {return {version:'0.1.0',backend:'genshin-ts@0.2.2',transport:'stdio',workspace:this.workspace,saveRoots:this.saveRoots,editorConnection:inspectEditorConnection(),
     liveWriteEnabled:this.allowLive,supported:['discover_maps','inspect_node_graphs','typescript_logic','compile_gia','preview_injection','copy_apply','backup_restore','node_documentation','scene_search_assets','scene_asset_images','effect_catalog','scene_build_blocks','scene_list_entities','scene_list_prefabs','scene_add_prefab','scene_list_factions','scene_set_faction_hostility','scene_get_level_settings','scene_set_level_settings','scene_get_terrain','scene_set_terrain','scene_add_graph','scene_list_cameras','scene_set_camera',...(process.platform==='win32'?['list_editor_windows','capture_editor_window','focus_editor_window','editor_input','editor_open_map','scene_import_assets','playtest_start','playtest_status']:[]),
+      'scene_inspect_save_config','scene_validate_save_config','scene_apply_save_config','scene_compare_native_save_upgrade',
       'scene_inspect_achievements','scene_apply_achievements','scene_copy_issued_achievements','scene_compare_achievement_roundtrip','write_graphs'],
     capture:{platform:'Windows',python:process.env.MILIASTRA_PYTHON||'python',requires:'Python >=3.10 and Pillow >=11.2.1; use requirements-capture.txt',methods:['window (PrintWindow)','screen (foreground visible pixels)'],wgcRequired:false,inputAutomation:true,inputTools:['focus_editor_window','editor_input'],inputKinds:['click','key','text','scroll','drag'],captureIdLifetimeSeconds:120},
     unsupported:['author_terrain','creature_prefabs','creature_patrol (the game drops patrol templates on import since its update of 2026-10-09)','author_ui','draw_paths','publish'],
@@ -386,6 +389,21 @@ export class Service {
     return {latestBuild:latest?readJson(path.join(dir,'builds',latest.buildId,'build.json')):null,
       latestApply:exists(path.join(dir,'latest-apply.json'))?readJson(path.join(dir,'latest-apply.json')):null,
       gameplay:{status:'not_run',reason:'This version does not control the editor or collect verified game execution results.'}};
+  }
+  inspectSaveConfig({mapPath}) {
+    return inspectSaveConfig({mapPath:this.assertRead(mapPath)});
+  }
+  validateSaveConfig({mapPath,expected}) {
+    return validateSaveConfig({mapPath:this.assertRead(mapPath),expected});
+  }
+  compareNativeSaveUpgrade(args) {
+    const {previous,candidate}=args;
+    return compareNativeSaveUpgrade({...args,
+      previous:{...previous,mapPath:this.assertRead(previous.mapPath)},
+      candidate:{...candidate,mapPath:this.assertRead(candidate.mapPath)}});
+  }
+  applySaveConfig(args) {
+    return applySaveConfig({...args,mapPath:this.assertRead(args.mapPath)},this.workspace);
   }
   // What a server graph can call (nodes.d.ts) and listen to (events-payload.d.ts), parsed once into plain records.
   docIndex() {
