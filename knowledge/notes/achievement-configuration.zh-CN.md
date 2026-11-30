@@ -121,6 +121,82 @@ node scripts/dev/mcp_cli.mjs call scene_compare_achievement_roundtrip roundtrip-
 
 关卡 `1073742014` 删除并重建序号 `6` 的官方快照也已通过实际 CLI 重放。产物 SHA-256 为 `086398101f3fe373f57220f4e561756bc57ce505b785b578f6e189d69d31ef37`。成就域与重建后官方快照相同，域外各根字段保持删除后目标的原字节。该产物的官方导入仍待验证。
 
+### 在节点图中绑定普通成就
+
+`write_graphs` 接受可选的顶层 `achievementBindings`。它把业务键绑定到 `CNRELWin7.2.0` GIL 上已登记的普通成就序号。使用 `scene_inspect_achievements` 获取当前 `sourceSha256`、`levelIdentity` 和普通成就序号，或复用 `scene_apply_achievements` 的 `mapping` 回执。声明本批次实际使用的键即可。新增图槽或改过 GIL 后，先重新读回，再绑定当前输入哈希。
+
+把下面的字段与原有 `mapPath`、`graphs` 一起提交。
+
+```json
+{
+  "achievementBindings": {
+    "sourceSha256": "<输入 GIL SHA-256>",
+    "levelIdentity": "1073742009",
+    "configVersion": "probe-v1",
+    "serials": [{"key": "probe.first", "serial": 2}, {"key": "probe.second", "serial": 3}]
+  }
+}
+```
+
+在完整 Genshin-TS 源码中，将 `achievementSerial('业务键')` 直接放在三个普通成就方法的第二个参数位置。图须通过 `genshin-ts/runtime/core` 导入的 `g.server(...)` 声明，并在 `.on(...)` 或 `.onSignal(...)` 的内联回调里使用其第二个参数调用节点。支持导入别名、链式注册、`const` 图变量和嵌套回调捕获同一参数。编译前会把这个占位替换为已登记的整数。
+
+```ts
+import { g } from 'genshin-ts/runtime/core';
+
+g.server({ id: 1073741825, name: '_GSTS_EXP_Achievement' })
+  .on('whenUiControlGroupIsTriggered', (event, f) => {
+    const player = event.eventSourceEntity;
+    f.setAchievementProgressTally(player, achievementSerial('probe.first'), 2n);
+    f.changeAchievementProgressTally(player, achievementSerial('probe.second'), 1n);
+    if (f.queryIfAchievementIsCompleted(player, achievementSerial('probe.first'))) {
+      f.printString('First achievement complete');
+    }
+  });
+```
+
+启用绑定后，工具检查每个成就节点的业务键及编译后的整数序号针脚。未知键、未使用的声明、未登记序号、直接整数、运行时序号或重复图 ID 均会拒绝。整个图批次通过检查后才会写出副本。下一批使用同一组键时，可以直接传入回执里的 `mapPath` 和更新哈希后的 `achievementBindings`。若下一批使用其中一部分键，将 `serials` 缩减到实际使用的键。`achievementBindingVerification` 保留本次输入和输出哈希以及逐图节点证据。省略 `achievementBindings` 时，普通 Genshin-TS 调用沿用现有行为。回执只覆盖静态 GIL 读回，官方导入与运行仍待独立实测。
+
+```sh
+MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call write_graphs args.json
+```
+
+```sh
+npm ci
+npm run build:core
+MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/scene-achievements.test.mjs tests/issued-achievement-transfer.test.mjs
+MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/host/native-achievements.test.mjs tests/host/mcp-cli.test.mjs
+MILIASTRA_ALLOW_LIVE_WRITE=0 npm run test:core
+MILIASTRA_ALLOW_LIVE_WRITE=0 npm test
+MILIASTRA_ALLOW_LIVE_WRITE=0 npm run test:input-offline
+```
+
+```js
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {applyAchievements, inspectAchievements} from './src/scene/achievements.mjs';
+
+const mapPath = 'tests/fixtures/editor-2026-10-13-camera.gil';
+const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'achievement-probe-'));
+const {sourceSha256, levelIdentity} = inspectAchievements({mapPath});
+const args = {
+  mapPath,
+  testCopyConfirmed: true,
+  mapping: {
+    sourceSha256,
+    levelIdentity,
+    configVersion: 'probe-v1',
+    serials: [{key: 'probe.first', serial: 2}],
+  },
+  definitions: [{key: 'probe.first', name: 'EXP 成就验证', threshold: 2}],
+};
+const output = applyAchievements(args, workspace);
+const reused = applyAchievements({...args, mapPath: output.mapPath, mapping: output.mapping}, workspace);
+console.log(output.mapPath, output.outputSha256, output.changes, reused.changes);
+```
+
+运行 `bc22c307-6ef9-42ec-901c-a5a24ab12a7f` 的输出 SHA-256 为 `ac454f23181dffb6a9c08837206d3336f1f1bc734a80153be76cbfdae9df6a57`。复跑同一产物得到同 SHA-256 和空变更。`scripts/dev/savediff.mjs` 对照只显示序号 2 的名称和门槛字段改变。定向回归覆盖了未知字段逐字节保留、无域、错误容器种类、重复序号、批量、错误 SHA/身份、非法参数、既有输出冲突、重定向输出路径和原件不变。另有并发同参重放和发布后进程退出回归，均复用同字节产物、清理同工作区暂存链接，拒绝工作区外的硬链接。回执 `static-readback-verified` 限定于离线的真实编辑器样本副本读回。
+
 ## 官方运行与待验
 
 国服 7.2 的 MODE 整图携带官方编辑器已注册的普通成就序号 `2` 和 `3`，成功导入为独立本机存档，并经首次保存保留完整的 `f25.f3`，包括序号 `3` 的描述 `EXP desc`。首次保存更新了内嵌关卡 ID，后续成就绑定使用新 ID 和当前文件哈希。空白关卡的新序号分配仍待独立验证。[三份快照与玩家图读回](https://github.com/FurinyaWorks/genshin-miliastra-mcp/blob/67772f2dc0150afc0925442c796beea9a9f89b87/knowledge/notes/native-persistence-integration.zh-CN.md#mode-整图的官方导入与首次保存)

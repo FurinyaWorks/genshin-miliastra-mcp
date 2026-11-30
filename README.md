@@ -176,6 +176,7 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 | `scene_get_level_settings` | 读关卡设置：仇恨类型、仇恨转移倍率、关卡时钟的起始时刻和流速（改用 `scene_set_level_settings`，见下面“搭场景”） |
 | `scene_inspect_achievements` / `scene_apply_achievements` | 读回原生普通成就序号，按已验证绑定安全修改隔离副本。 |
 | `scene_compare_achievement_roundtrip` / `scene_copy_issued_achievements` | 对比原始成就记录，或从同关卡见证复制一条已登记普通成就；不分配新序号。[证据与调用](knowledge/notes/achievement-configuration.zh-CN.md) |
+| `write_graphs.achievementBindings` | 可选地用业务键绑定已有普通成就。核对 GIL 哈希和关卡身份，整个图批次通过后才写出副本。[成就节点绑定](knowledge/notes/achievement-configuration.zh-CN.md#在节点图中绑定普通成就) |
 | `scene_batch` | 一次调用里依次做一串 `scene_*` 改动，每一步用上一步返回的存档，后面的步骤能引用前面返回的编号；哪一步失败就停在哪一步并说明原因 |
 | `write_graphs` | 写节点图：一次调用把一张或多张图的源码类型检查、编译、写进存档副本（三十七张图约二十秒），返回可以试玩的存档和每张图的节点数；哪张编译不过就停在哪张并报出错误；只改了几张就只发那几张。早先分五步做的那组工具（建项目、改源码、构建、预览、写入）默认不再列出，要用时设环境变量 `MILIASTRA_STEP_TOOLS=1` |
 | `list_editor_windows` | 枚举原神与千星沙箱窗口、实际窗口 ID 和坐标 |
