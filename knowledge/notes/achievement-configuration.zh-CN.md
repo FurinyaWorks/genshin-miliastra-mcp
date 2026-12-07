@@ -19,6 +19,7 @@
 | `f25.f3.f4[].f6` | 普通成就计数门槛 | `10` |
 | `f25.f3.f5` | CN 7.2 成就总开关 `enabled` | 已确证布局中省略表示关闭，单个 varint `1` 表示开启。 |
 | `f25.f3.f6` | CN 7.2 房间结算开关 `allowRoomSettlement` | 已确证布局中省略表示关闭，单个 varint `1` 表示开启。 |
+| `f25.f3.f501` | CN 7.2 极致成就图标 | 已见记录为单条长度定界字段，严格解码 UTF-8 后按 Latin-1 字节值还原 JPEG。 |
 
 [社区格式资料](https://github.com/hang-ZYM/qianxing-format-docs/blob/da39a25cd33c6e5a612e61e1287b3e30d0d9ac09/%E6%89%8B%E5%86%8C/10_%E5%85%B6%E4%BB%96%E5%86%85%E5%AE%B9%E5%9F%9F.md)只为 `f25.f3` 提供定位线索。Ayaya `189cb6aa6f5a060ce5791bc77412f0073cbcc51f` 的外围系统 UI 使用本地项目字段，其本地测试使用自定义变量模拟成就。`miliastra-ugc@e41e6b9f053fbcc078458b4927c867a04e60cc9f` 将外围系统作为不透明数据处理。`dsh-miliastra@8fc64252694d111f917562952a106cce56b6b36d`、`ugc-tool@ec71022c4695a68a1ea45e3ff4337bfd799b8bdc`、`UGC-File-Generate-Utils@fba7c267a3752d3f0108b30020c46868d56acdd5` 未找到可复用的原生成就配置编解码。实现复用本仓库的 wire 读写及来源计算，借用的外部代码和新增第三方依赖均为零。
 
@@ -96,13 +97,15 @@
 
 ## 模块接入与验证
 
-`inspectAchievements({mapPath})` 要求明确的 `.gil` 路径。返回输入 SHA-256、样本中可读的编辑器标识、GIL `f1` 内嵌关卡身份、普通条目、极致名称和未知字段路径。缺域返回 `configuration: null`。两个开关在 CN 7.2 的已见非空布局中可读，该布局包含唯一的 `f2=1`、非空极致名称及普通成就列表。字段缺省返回 `false`，单个 varint `1` 返回 `true`。重复、其它值或 wire 类型异常时对应开关返回 `null`。其它版本和未确证布局的开关仍返回 `null`。极致序号和图片仍返回 `null`。普通描述在 CN 7.2 可读，字段省略时返回 `null`。报告等级为 `offline-gil`，读回契约版本为 `2`。外层容器种类必须为 2。
+`inspectAchievements({mapPath})` 要求明确的 `.gil` 路径。返回输入 SHA-256、样本中可读的编辑器标识、GIL `f1` 内嵌关卡身份、普通条目、极致名称和未知字段路径。缺域返回 `configuration: null`。两个开关在 CN 7.2 的已见非空布局中可读，该布局包含唯一的 `f2=1`、非空极致名称及普通成就列表，可附带以下已见图标。字段缺省返回 `false`，单个 varint `1` 返回 `true`。重复、其它值或 wire 类型异常时对应开关返回 `null`。其它版本和未确证布局的开关仍返回 `null`。极致序号仍返回 `null`。普通描述在 CN 7.2 可读，字段省略时返回 `null`。报告等级为 `offline-gil`，读回契约版本为 `2`。外层容器种类必须为 2。
+
+同一国服 7.2 实验槽从仅配置名称的官档 `11fd85a1ab6d` 到配置图标的官档 `0bccdff42843`，成就域只追加唯一 `f501`。从该字段无损取回的图像与原 JPEG 字节一致，SHA-256 为 `2013cef564797fbf1f1babaa178348af0176b43d39e6d9170b8a347f1daef513`。只读入口识别所见的 1024 × 1024、8-bit、三分量的 JFIF 基线形态，检查标记、量化表、霍夫曼表和单扫描边界。图标字段的解码预算为 2 MiB，客户端上传上限未取证。回执 `configuration.ultimate.icon` 只包含 `mimeType`、`sha256`、`width`、`height` 与 `byteLength`。异常编码或其它布局保留 `null`。静态字段用于比对配置，资格、达成、领取与极致序号仍待官方运行取证。
 
 `applyAchievements(args, workspace)` 接受 `achievementApplySchema` 校验过的声明式更新。它要求明确确认隔离副本，核对 GIL 内嵌关卡身份和源 SHA-256，且声明中的每个键都通过源 GIL 中的已有序号绑定。业务配置库持有映射和 `configVersion`，模块返回绑定在产物 SHA-256 上的后继映射。`CNRELWin7.1.0` 和 `CNRELWin7.2.0` 支持离线更新已有普通记录的名称和计数门槛。输出副本可以作为下一次增量更新的输入，须同时使用后继映射。名称最多 20 个 UTF-16 码元、门槛 1 至 10 是当前离线试验边界，客户端实际值域仍待测。
 
 `CNRELWin7.2.0` 的定义还可提供 `description`，最多 20 个 UTF-16 码元。空字符串采用官方新建空白描述样本观察到的省略状态，官方界面里主动清空的独立样本仍待采集。将真实序号 `3` 从空描述更新为 `EXP desc` 时，离线产物的成就域和上表官方结果逐字节一致，域外数据保持输入原样。用后继映射重放时无改动，写空描述后读回 `null`，并恢复此例的输入 SHA-256。
 
-空普通成就表里的序号绑定请求返回 `ACHIEVEMENT_BINDING_REQUIRED`，缺少成就域或编辑器版本未经验证时返回 `ACHIEVEMENT_LAYOUT_UNSUPPORTED`。自动新建和序号分配仍待官方编辑器前后样本验证。极致名称可离线读取，写入仍待逐项变更样本。普通条目更新保存原有开关字节，两个开关的写入仍待验证。其它稀有度、极致序号及图片的格式仍为 `unknown`。
+空普通成就表里的序号绑定请求返回 `ACHIEVEMENT_BINDING_REQUIRED`，缺少成就域或编辑器版本未经验证时返回 `ACHIEVEMENT_LAYOUT_UNSUPPORTED`。自动新建和序号分配仍待官方编辑器前后样本验证。极致名称和图标由官方编辑器配置。普通条目更新保存原有开关和图标字节，两个开关的写入仍待验证。其它稀有度和极致序号仍为 `unknown`。
 
 ### 对比候选与保存读回
 
@@ -124,6 +127,8 @@ node scripts/dev/mcp_cli.mjs call scene_compare_achievement_roundtrip roundtrip-
 ### 验收带玩家图的普通成就候选
 
 用 `verify-achievement-candidate.mjs` 核对验收清单中的 GIL 哈希、内嵌关卡 ID、玩家图哈希和挂载模板 ID。候选须开启成就总开关，房间结算开关须与清单一致，并含清单中每条普通成就的登记序号和门槛。相对 GIL 路径以清单所在目录为基准。
+
+可选的 `ultimateIconSha256` 固定已见的极致图标 JPEG。提供该项时，候选与另存读回须分别返回同一图标哈希。校验使用场景只读入口的标记、尺寸与字段检查。图标的静态元数据仍通过既有 `ultimate.icon` 回执返回。
 
 ```json
 {

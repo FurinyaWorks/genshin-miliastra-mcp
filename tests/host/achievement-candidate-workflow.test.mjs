@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import {inflateSync} from 'node:zlib';
 import {verifyAchievementCandidate} from '../../scripts/dev/verify-achievement-candidate.mjs';
 import {sha} from '../../src/adapter.mjs';
 import {field, wrap} from '../../src/scene/wire.mjs';
@@ -21,11 +22,12 @@ function graphBytes(name) {
 }
 
 function level({id = originalId, enabled = true, room = false, threshold = 10, name = 'Probe',
-  mountedOn = playerTemplateId, addOrdinary = []} = {}) {
+  mountedOn = playerTemplateId, addOrdinary = [], icon} = {}) {
   const domain = message(3, number(2, 1), text(3, 'Ultimate probe'),
     message(4, number(1, 2), text(2, 'First probe'), number(6, threshold)),
     ...addOrdinary.map(serial => message(4, number(1, serial), text(2, 'Another probe'), number(6, 10))),
-    ...(enabled ? [number(5, 1)] : []), ...(room ? [number(6, 1)] : []));
+    ...(enabled ? [number(5, 1)] : []), ...(room ? [number(6, 1)] : []),
+    ...(icon ? [text(501, icon.toString('latin1'))] : []));
   const mount = message(1, number(1, 1), number(2, graphId), number(501, 20000));
   const template = message(1, number(1, mountedOn), number(2, 1000000),
     message(7, number(1, 3), message(13, message(1, mount))));
@@ -110,4 +112,20 @@ test('reports five ordinary registrations and the ultimate name without assertin
     ordinaryCount: 5, name: 'Ultimate probe', serial: null, icon: null,
     officialEligibility: 'unknown', completion: 'unknown', claim: 'unknown',
   });
+});
+
+test('pins a witnessed ultimate JPEG in the candidate and optional readback', t => {
+  const icon = inflateSync(Buffer.from(
+    'eJztzr0NwjAQBeA7bMdBiQhHAkRRcETEHhRISFAyEYMwDAUb0PDTsIkxdISKEul9llw8vfPZX/yDhtv1Zk3MRBwO+TutyCittTLhMsZENo1tkCVJP5VsNJJMJJ/U07yoxiLlvKxms6Zp8mm7aN2ido17PcJh1EZ2EMcDV0jhfuaPJLEmTYpb6gkrYX+i8furH2yIi2E3pZBOmLvt6N2W7/aNUsVhjxJa0mF/3u27FQAAAAAAAAAAAAAA+Hf++gTb7iSv', 'base64'));
+  const {input, run} = setup(t, {icon});
+  const expected = {mimeType: 'image/jpeg', sha256: sha(icon), width: 1024, height: 1024, byteLength: icon.length};
+  const result = run({ultimateIconSha256: expected.sha256, readback: input('with-icon', {id: savedId, icon})});
+  assert.equal(result.status, 'readback-matches');
+  assert.deepEqual(result.ultimate.icon, expected);
+  assert.deepEqual(result.readback.configuration.ultimate.icon, expected);
+  assert.equal(result.ultimate.officialEligibility, 'unknown');
+  assert.deepEqual(run().ultimate.icon, expected);
+  assert.throws(() => run({ultimateIconSha256: '0'.repeat(64)}), /candidate ultimate icon SHA-256/);
+  assert.throws(() => run({ultimateIconSha256: expected.sha256, readback: input('missing-icon', {id: savedId})}),
+    /readback ultimate icon SHA-256/);
 });

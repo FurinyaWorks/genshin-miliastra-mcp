@@ -16,19 +16,23 @@ const manifestSchema = z.object({
   candidate: source,
   readback: source.optional(),
   allowRoomSettlement: z.boolean(),
+  ultimateIconSha256: source.shape.sourceSha256.optional(),
   ordinary: z.array(z.object({serial: positiveInteger, threshold: positiveInteger}).strict()).min(1),
   graph: z.object({id: uint32, sha256: source.shape.sourceSha256, playerTemplateId: uint32}).strict(),
 }).strict();
 
-function inspectProbe(input, role, {graph, ordinary, allowRoomSettlement}) {
+function inspectProbe(input, role, {graph, ordinary, allowRoomSettlement, ultimateIconSha256}) {
   assert(path.extname(input.mapPath).toLowerCase() === '.gil', `${role} path must end in .gil.`);
   const bytes = fs.readFileSync(input.mapPath);
-  const inspection = inspectAchievementBytes(input.mapPath, bytes);
+  const inspection = inspectAchievementBytes(input.mapPath, bytes, {readUltimateMetadata: true});
   assert(inspection.sourceSha256 === input.sourceSha256, `${role} GIL SHA-256 differs from the manifest.`);
   assert(inspection.levelIdentity === input.levelIdentity, `${role} embedded level ID differs from the manifest.`);
   const {configuration} = inspection;
   assert(configuration?.enabled === true, `${role} achievement switch is off or unverified.`);
   assert(configuration.allowRoomSettlement === allowRoomSettlement, `${role} room settlement switch differs from the manifest.`);
+  if (ultimateIconSha256 !== undefined) {
+    assert(configuration.ultimate?.icon?.sha256 === ultimateIconSha256, `${role} ultimate icon SHA-256 is absent or differs from the manifest.`);
+  }
   const registered = new Map(configuration.ordinary.map(record => [record.serial, record]));
   for (const {serial, threshold} of ordinary) {
     const record = registered.get(serial);
