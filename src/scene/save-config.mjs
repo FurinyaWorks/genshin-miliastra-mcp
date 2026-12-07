@@ -151,9 +151,23 @@ function readStructure(data){
   const snapshot=parts=>({name:text(optional(parts,501,2)),internalId:number(optional(parts,503,0)),
     fields:wireFields(parts,3,2).map(f=>readMember(fields(f.data)))});
   const a=snapshot(left),b=snapshot(right);
-  if(!a.name||!a.internalId||!isDeepStrictEqual(a,b)||optional(record,3,0)!==BigInt(a.internalId)||
-      (optional(record,4,0)??0n)!==BigInt(a.fields.length)||!unique(a.fields,'name')||!unique(a.fields,'memberId')){
-    throw new Error('Conflicting native struct mirror, member count or identity.');
+  const mirrors=[a,b],outerInternalId=optional(record,3,0),outerMemberCount=optional(record,4,0);
+  const checks={
+    mirrorIdentity:mirrors.every(value=>value.name&&value.internalId),
+    mirrorAgreement:isDeepStrictEqual(a,b),
+    internalId:mirrors.every(value=>outerInternalId===BigInt(value.internalId)),
+    memberCount:mirrors.every(value=>(outerMemberCount??0n)===BigInt(value.fields.length)),
+    memberNames:mirrors.every(value=>unique(value.fields,'name')),
+    memberIds:mirrors.every(value=>unique(value.fields,'memberId')),
+  };
+  const conflicts=Object.keys(checks).filter(key=>!checks[key]);
+  if(conflicts.length){
+    const structureRecord={
+      structId,conflicts,
+      internalId:{outer:outerInternalId?.toString()??null,mirrors:mirrors.map(value=>String(value.internalId))},
+      memberCount:{outer:outerMemberCount?.toString()??null,mirrors:mirrors.map(value=>value.fields.length)},
+    };
+    throw Object.assign(new Error('Conflicting native struct mirror, member count or identity.'),{structureRecord});
   }
   return {native:true,structId,...a};
 }
@@ -366,7 +380,8 @@ export function inspectSaveConfigBytes(mapPath,bytes){
   if(graphLibraryBytes===undefined)issues.push({code:'UNSUPPORTED_STRUCTURE_LIBRARY_LAYOUT',path:'f10'});
   wireFields(graphLibrary,6,2).forEach((record,index)=>{
     try{records.push(readStructure(record.data));}catch(error){
-      issues.push({code:'UNSUPPORTED_STRUCTURE_RECORD',index,reason:error.message});
+      issues.push({code:'UNSUPPORTED_STRUCTURE_RECORD',index,reason:error.message,
+        ...(error.structureRecord?{structureRecord:error.structureRecord}:{})});
     }
   });
   const native=records.filter(r=>r.native);
@@ -388,6 +403,9 @@ export function inspectSaveConfigBytes(mapPath,bytes){
     registered=readRegistration(root,33n,4600n,'UNSUPPORTED_STRUCTURE_LIBRARY',issues,true);
   }else if(editorVersion==='CNRELWin7.1.0'||!root.some(part=>part.id===29)){
     registered=readRegistration(root,29n,4100n,'UNSUPPORTED_STRUCTURE_LIBRARY',issues);
+  }
+  for(const {structureRecord} of issues){
+    if(structureRecord)structureRecord.libraryRegistered=registered?.has(structureRecord.structId)??null;
   }
   const structures=native.map(({native:_,...row})=>{
     const nodeReferences={assemble:[],split:[],modify:[]};

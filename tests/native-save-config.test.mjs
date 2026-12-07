@@ -113,6 +113,46 @@ test('native structure readback exposes the wire ID, exact node references and d
   assert.deepEqual(fs.readFileSync(mapPath),bytes);
 });
 
+test('Ayaya-shaped structure conflicts expose wire counts and registration without verifying the structure',t=>{
+  const {mapPath,bytes}=fixture(t,{editorVersion:'CNRELWin7.2.0',registration:false,invalidMemberCount:true});
+  const root=container(bytes),library=one(root,10);
+  let record=one(library,6);
+  for(const side of [1,2]){
+    const mirror=one(record,side);
+    const firstMember=fields(mirror).find(part=>part.id===3).data;
+    let fifthMember=replace(firstMember,5,2,Buffer.from('revision'));
+    fifthMember=replace(fifthMember,501,2,Buffer.from('revision'));
+    fifthMember=replace(fifthMember,503,0,5);
+    record=replace(record,side,2,Buffer.concat([mirror,field(3,2,fifthMember)]));
+  }
+  record=replace(record,3,0,11);
+  const diagnostic=replace(root,10,2,replace(library,6,2,record));
+
+  for(const [payload,libraryRegistered] of [
+    [diagnostic,false],
+    [Buffer.concat(fields(diagnostic).filter(part=>part.id!==6).map(part=>part.raw)),null],
+  ]){
+    const input=wrap(bytes,payload);
+    fs.writeFileSync(mapPath,input);
+    const inspected=inspectSaveConfig({mapPath});
+    const rejected=inspected.issues.find(issue=>issue.code==='UNSUPPORTED_STRUCTURE_RECORD');
+    assert.equal(rejected.index,0);
+    assert.deepEqual(rejected.structureRecord,{
+      structId:1077936131,internalId:{outer:'11',mirrors:['13','13']},
+      memberCount:{outer:'3',mirrors:[5,5]},conflicts:['internalId','memberCount'],libraryRegistered,
+    });
+    assert.equal(inspected.structureStatus,'unknown');
+    assert.deepEqual(inspected.structures,[]);
+    assert.equal(inspected.templateStatus,'absent');
+    assert.equal(inspected.capacity.status,'unknown');
+    assert.equal(inspected.evidence.persistence,'unknown');
+    const checked=validateSaveConfig({mapPath,expected:{structures:[expectedRow]}});
+    assert.equal(checked.status,'unknown');
+    assert.deepEqual(checked.issues,inspected.issues);
+    assert.deepEqual(fs.readFileSync(mapPath),input);
+  }
+});
+
 test('opaque templates, inner lengths, and platform evidence never match by assumption',t=>{
   const {mapPath}=fixture(t,{opaqueTemplate:true});
   const result=inspectSaveConfig({mapPath});

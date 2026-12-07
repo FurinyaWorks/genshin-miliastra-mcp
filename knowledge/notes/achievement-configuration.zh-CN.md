@@ -109,6 +109,25 @@ node scripts/dev/mcp_cli.mjs call scene_compare_achievement_roundtrip roundtrip-
 
 `status` 报告 `byte-identical`、`changed` 或 `domain-absent`。两侧 `domainSha256` 分别对应含字段头的 `f25.f3` 原始字节，包含未知字段和顺序。缺失的一侧哈希为 `null`。`ordinary.added`、`ordinary.removed` 和 `ordinary.changed` 按序号列出新增、移除和原始记录字节变化。仅域的字段顺序变化也会得到 `changed`。`levelIdentityChanged` 记录两个内嵌 ID 是否不同。该调用只读取两份文件，官方导入和成就启用由独立证据验证。
 
+### 验收带玩家图的普通成就候选
+
+用 `verify-achievement-candidate.mjs` 核对验收清单中的 GIL 哈希、内嵌关卡 ID、玩家图哈希和挂载模板 ID。候选须开启成就总开关，房间结算开关须与清单一致，并含清单中每条普通成就的登记序号和门槛。相对 GIL 路径以清单所在目录为基准。
+
+```json
+{
+  "candidate": {"mapPath": "candidate.gil", "sourceSha256": "<候选 SHA-256>", "levelIdentity": "<候选内嵌 ID>"},
+  "allowRoomSettlement": false,
+  "ordinary": [{"serial": 2, "threshold": 10}],
+  "graph": {"id": 1073741826, "sha256": "<玩家图 SHA-256>", "playerTemplateId": 1086324737}
+}
+```
+
+```sh
+node scripts/dev/verify-achievement-candidate.mjs manifest.json
+```
+
+仅检查候选时，成功返回 `candidate-matches`。若另存文件已采集，在清单中添加与 `candidate` 同结构的 `readback`，填入读回文件自己的哈希和内嵌 ID。工具对读回执行相同检查，并逐字节比较两份 GIL 的成就域。成功返回 `readback-matches`，任何断言失败都会返回非零退出码。极致成就回执记录已读到的配置和普通成就数量。官方导入、成就运行、普通成就完成与结算、极致成就资格、达成与领取均需另行取证。
+
 ### 用同关卡官方见证复制总开关开启状态
 
 `scene_copy_achievement_activation` 需要 `mapPath`、`sourceSha256`、`levelIdentity`、`witnessBefore`、`witnessAfter` 和 `testCopyConfirmed: true`，可选 `outputName`。两个见证都使用 `{mapPath, sha256}`。工具要求同一个内嵌关卡 ID 和标题，国服 7.2 的非空普通成就列表，以及已观察的 `f21.f1` 从 `[23]` 到 `[23,83]`、`f25.f3` 仅追加 `f5=1`。房间结算须保持关闭。输出仅修改目标的这两处并保留目标的 `f46` 原字节。
