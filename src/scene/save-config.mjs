@@ -288,7 +288,7 @@ function readTemplateIdentity(parts,registered,editorVersion,structures){
 }
 
 // Fingerprint wire records for comparing consecutive editor exports without exposing their contents.
-function inspectSaveLibrary(root,editorVersion,structures,limitStructures,issues){
+function inspectSaveLibrary(root,editorVersion,structures,limitStructures,issues,readAlongsidePlaytest){
   const templates=[];
   const limitSlots=new Map();
   const registered=readRegistration(root,31n,4400n,'UNSUPPORTED_SAVE_TEMPLATE_LIBRARY',issues,true);
@@ -296,11 +296,14 @@ function inspectSaveLibrary(root,editorVersion,structures,limitStructures,issues
   const saveSections=root.filter(f=>f.id===31);
   const sections=saveSections.map((section,sectionIndex)=>{
     const parts=section.wire===2?tryFields(section.data):null;
-    const templateRecords=parts&&parts.filter(f=>f.id===1&&f.wire===2).map((record,index)=>{
+    const rows=parts&&parts.filter(f=>f.id===1&&f.wire===2);
+    // Playtest records have no bearing on reading a unique template. Keep their payload opaque.
+    const observedLayout=saveSections.length===1&&rows?.length===1&&
+      (parts.length===1||(readAlongsidePlaytest&&parts.every(f=>f.wire===2&&(f.id===1||f.id===3))));
+    const templateRecords=rows&&rows.map((record,index)=>{
       const nested=tryFields(record.data);
       try{
         if(nested===null)throw new Error('Expected a template record message.');
-        const observedLayout=saveSections.length===1&&parts.length===1;
         const template=readTemplateIdentity(nested,registered,observedLayout?editorVersion:null,structures);
         templates.push(template);
         if(editorVersion===cn72EditorVersion&&template.libraryRegistered===true){
@@ -369,7 +372,8 @@ function configurationLimitsOf(editorVersion,structureRows,structureComplete,tem
     scope:'offline-configuration-counts',editorVersion,officialGuides:[...limitsGuides],structureCount,templateCount,membersPerStructure,structuresPerTemplate,outerLength};
 }
 
-export function inspectSaveConfigBytes(mapPath,bytes){
+// Mutation and upgrade callers retain the stricter layout gate.
+export function inspectSaveConfigBytes(mapPath,bytes,{readAlongsidePlaytest=false}={}){
   const payload=container(bytes);
   if(bytes.readUInt32BE(12)!==2)throw new Error('Container is not a GIL level.');
   const root=fields(payload),graphLibraryBytes=optional(root,10,2);
@@ -426,7 +430,7 @@ export function inspectSaveConfigBytes(mapPath,bytes){
   const structureComplete=graphLibraryBytes!==undefined&&structureStatus==='observed'&&registered!==null&&
     nativeStructureIds.size===registered.size&&[...nativeStructureIds].every(structId=>registered.has(structId));
   const limitStructures=new Map(structures.filter(row=>nativeStructureIds.has(row.structId)).map(row=>[row.structId,row]));
-  const templateEvidence=inspectSaveLibrary(root,editorVersion,structuresById,limitStructures,issues);
+  const templateEvidence=inspectSaveLibrary(root,editorVersion,structuresById,limitStructures,issues,readAlongsidePlaytest);
   const {templates,templateStatus,templateRecordCount,enabledTemplateId,saveLibrary}=templateEvidence;
   const configurationLimits=configurationLimitsOf(editorVersion,structureRows,structureComplete,templateEvidence);
   const levelId=optional(root,1,0),mapId=levelId?.toString()??null,mapName=optional(root,2,2);
@@ -442,7 +446,7 @@ export function inspectSaveConfigBytes(mapPath,bytes){
 
 export function inspectSaveConfig(args){
   const {mapPath}=argumentsOf(inspectSaveConfigSchema,args);
-  try{return inspectSaveConfigBytes(mapPath,readMap(mapPath));}catch(error){
+  try{return inspectSaveConfigBytes(mapPath,readMap(mapPath),{readAlongsidePlaytest:true});}catch(error){
     if(error.code)throw error;
     fail('INVALID_GIL','Cannot read native save configuration in this level.',{mapPath,reason:error.message});
   }
