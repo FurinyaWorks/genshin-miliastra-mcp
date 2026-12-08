@@ -12,6 +12,7 @@ import { searchKnowledge, readKnowledge } from './knowledge.mjs';
 import { achievementApplySchema, achievementRoundtripSchema } from './scene/achievements.mjs';
 import { achievementGraphBindingsSchema } from './scene/achievement-graph-bindings.mjs';
 import { issuedAchievementTransferSchema } from './scene/issued-achievement-transfer.mjs';
+import { achievementActivationTransferSchema } from './scene/achievement-activation-transfer.mjs';
 import { copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
 import { createNativeSaveSchema } from './scene/native-save-create.mjs';
 import { imageCatalog } from './scene/images.mjs';
@@ -63,6 +64,8 @@ register('scene_apply_achievements','Update existing ordinary achievement names 
   achievementApplySchema.shape,a=>service.applyAchievements(a));
 register('scene_copy_issued_achievements','Copy one ordinary CNRELWin7.2.0 achievement with its native serial from a caller-supplied same-level before-and-after GIL pair. Requires three exact hashes and an isolated test-copy confirmation. Produces a workspace copy with static readback.',
   issuedAchievementTransferSchema.shape,a=>service.copyIssuedAchievements(a));
+register('scene_copy_achievement_activation','Replay the witnessed CNRELWin7.2.0 total achievement OFF-to-ON change with room settlement off, in a same-level test GIL copy. Requires three exact hashes and an isolated test-copy confirmation. The observed f21 and achievement-domain changes are applied while preserving opaque target fields. Returns static readback.',
+  achievementActivationTransferSchema,a=>service.copyAchievementActivation(a));
 register('create_project','Copy a saved map into an isolated project; preserve original. Target graph may be absent until editor setup is completed.',{projectId,mapPath:z.string(),targetGraphId:graphId.optional()},a=>service.createProject(a));
 register('get_project','Read current source, configured target and working map summary.',{projectId},a=>service.getProject(a),true);
 register('update_logic','Replace src/main.ts with Genshin-TS code. Only one graph per project in this MVP. Imports use genshin-ts/runtime/core without .js.',{projectId,code:z.string().min(1).max(200000),targetGraphId:graphId.optional()},a=>service.updateLogic(a));

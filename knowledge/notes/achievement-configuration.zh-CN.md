@@ -109,6 +109,16 @@ node scripts/dev/mcp_cli.mjs call scene_compare_achievement_roundtrip roundtrip-
 
 `status` 报告 `byte-identical`、`changed` 或 `domain-absent`。两侧 `domainSha256` 分别对应含字段头的 `f25.f3` 原始字节，包含未知字段和顺序。缺失的一侧哈希为 `null`。`ordinary.added`、`ordinary.removed` 和 `ordinary.changed` 按序号列出新增、移除和原始记录字节变化。仅域的字段顺序变化也会得到 `changed`。`levelIdentityChanged` 记录两个内嵌 ID 是否不同。该调用只读取两份文件，官方导入和成就启用由独立证据验证。
 
+### 用同关卡官方见证复制总开关开启状态
+
+`scene_copy_achievement_activation` 需要 `mapPath`、`sourceSha256`、`levelIdentity`、`witnessBefore`、`witnessAfter` 和 `testCopyConfirmed: true`，可选 `outputName`。两个见证都使用 `{mapPath, sha256}`。工具要求同一个内嵌关卡 ID 和标题，国服 7.2 的非空普通成就列表，以及已观察的 `f21.f1` 从 `[23]` 到 `[23,83]`、`f25.f3` 仅追加 `f5=1`。房间结算须保持关闭。输出仅修改目标的这两处并保留目标的 `f46` 原字节。
+
+```sh
+node scripts/dev/mcp_cli.mjs call scene_copy_achievement_activation activation-witness.json
+```
+
+关卡 `1073742015` 的同槽官方 OFF→ON 见证通过实际 CLI，产物 SHA-256 为 `85d5a4a2ed4077934bb9f19dbdeb6db455caa1fd653875d07a8fb1b14fe1fd35`。读回总开关为开启，房间结算为关闭。该工具准备隔离候选，官方导入和启用须独立验证。
+
 ### 同关卡复用已登记的普通成就
 
 `scene_copy_issued_achievements` 接受 `mapPath`、`sourceSha256`、`levelIdentity`、`witnessBefore`、`witnessAfter`、`serials` 和 `testCopyConfirmed: true`，可选 `outputName`。两个见证都使用 `{mapPath, sha256}`，三个文件都必须带同一 `levelIdentity` 和关卡标题。见证来源由调用方提供，回执的 `witnessOrigin` 为 `caller-supplied`。工具核对三个 SHA-256 及存档内可见的变化。
