@@ -179,7 +179,8 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 | `scene_copy_native_save_registration` | 从真实见证复制已启用的单槽、单整数原生存档注册到兼容的国服 7.2 实验副本，静态读回模板、结构及节点注册 |
 | `scene_build_native_save_graph` | 用 Genshin-TS 构建原生玩家存档图，可同时绑定目标中的已有普通成就。核对目标玩家空图槽与固定版本的官方见证。[调用与读回](knowledge/native-save-config.zh-CN.md#从-typescript-构建原生玩家存档图) |
 | `scene_create_native_save` | 在未配置原生存档的兼容国服 7.2 副本上，串联已见证的单整数存档注册、玩家图分配和编译，可选添加按钮或绑定已有普通成就。完成静态读回后输出一个候选。[调用与读回](knowledge/native-save-config.zh-CN.md#从未注册副本构建原生存档) |
-| `scene_copy_issued_achievements` | 核对调用方提供的同关卡国服 7.2 GIL 证据对，再将其中新增的普通成就原始记录复制到同关卡的隔离副本，返回静态读回 |
+| `scene_inspect_achievements` / `scene_apply_achievements` | 读回已登记的普通成就及原生序号，或按已验证的绑定修改隔离副本中的现有条目。 |
+| `scene_compare_achievement_roundtrip` / `scene_copy_issued_achievements` | 对比两份 GIL 的成就域与普通条目原始字节，或从同关卡见证复制一条已登记的普通成就到隔离副本。复制沿用原序号。[证据与调用](knowledge/notes/achievement-configuration.zh-CN.md) |
 | `write_graphs.achievementBindings` | 可选地用业务键绑定已有普通成就。核对 GIL 哈希和关卡身份，整个图批次通过后才写出副本。[成就节点绑定](knowledge/notes/achievement-configuration.zh-CN.md#在节点图中绑定普通成就) |
 | `scene_batch` | 一次调用里依次做一串 `scene_*` 改动，每一步用上一步返回的存档，后面的步骤能引用前面返回的编号；哪一步失败就停在哪一步并说明原因 |
 | `write_graphs` | 写节点图：一次调用把一张或多张图的源码类型检查、编译、写进存档副本（三十七张图约二十秒），返回可以试玩的存档和每张图的节点数；哪张编译不过就停在哪张并报出错误；只改了几张就只发那几张。早先分五步做的那组工具（建项目、改源码、构建、预览、写入）默认不再列出，要用时设环境变量 `MILIASTRA_STEP_TOOLS=1` |
