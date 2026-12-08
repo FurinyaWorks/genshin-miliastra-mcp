@@ -13,10 +13,28 @@
 | `scene_create_native_save` | 从兼容的未注册国服 7.2 目标出发。`target`、`donor`、`witness` 各传 `{mapPath, sourceSha256, levelIdentity}`。`donor` 另传 `templateId`、`structId`，`witness` 另传 `graphId`。传 `member`、`playerGraph: {name, code}`，可选 `button: {name, key, position}`。工具复用已注册模板，分配并挂载服务器玩家图，编译成功并读回后发布一个副本。 |
 | `scene_copy_native_save_registration` → `scene_add_graph` → `scene_build_native_save_graph` | 分步操作。注册复制使用同一组目标、供体和配置 ID。空图用 `attachToPrefab: "player"` 挂载。构图传当前 `mapPath`、`sourceSha256`、目标内嵌 `levelIdentity`、空槽 `graphId`、见证 `witnessMapPath`、`witnessSha256`、`witnessGraphId`、`code`、`binding: {templateId, structId, member}` 和 `protocol: "native-save-v1"`。跨关卡时显式传对应的 `witnessLevelIdentity`，并通过注册及关联引用核对。 |
 | `scene_copy_native_save_graph` | 同一关卡内复用官方玩家图的完整原始载荷。传 `mapPath`、`witnessMapPath`、`sourceSha256`、`witnessSha256`、共用内嵌 `levelIdentity` 和共用 `graphId`。图槽、名称、玩家挂载、注册和其余关卡上下文须匹配。 |
-| `scene_inspect_achievements`、`scene_apply_achievements`、`scene_copy_issued_achievements` | 先读回已有普通成就真实序号。国服 7.1 和 7.2 支持修改已有普通名称和计数门槛，7.2 也支持描述。复制官方已登记条目限国服 7.2 同关卡的受控前后见证。序号自动分配、开关、稀有度写入及极致配置仍待取证。 |
+| `scene_inspect_achievements`、`scene_apply_achievements`、`scene_copy_issued_achievements`、`scene_copy_achievement_activation` | 先读回已有普通成就真实序号。国服 7.1 和 7.2 支持修改已有普通名称和计数门槛，7.2 也支持描述。复制官方已登记条目和开启成就总开关均使用国服 7.2 同关卡的受控前后见证。总开关开启时保持房间结算关闭。序号自动分配、房间结算开关写入、稀有度写入及极致配置仍待取证。 |
 | `write_graphs`、`scene_build_native_save_graph`、`scene_create_native_save` 的可选 `achievementBindings` | 绑定限国服 7.2 的已有普通序号。普通图使用 `write_graphs`。同图含原生存档节点时使用原生构图入口。只有实际编译产物与 GIL 读回的成就针脚通过匹配才发布。 |
 
 `achievementBindings` 使用 `{sourceSha256, levelIdentity, configVersion, serials: [{key, serial}]}`。一键创建绑定原始 `target`，分步构图绑定已挂载空图的当前文件。`configVersion` 是调用方维护的业务配置版本，例如 `native-achievement-probe-v1`。GIL 文件版本、关卡 ID 和 SHA-256 各自独立。`serial` 取目标 GIL 已登记值，声明仅包含本次使用的键。源码在服务器事件回调中把 `achievementSerial('业务键')` 作为查询、设置或增量计数方法的第二个参数。`scene_apply_achievements` 返回的 `mapping` 可用于对应输出文件，构图回执的 `achievementBindings` 则绑定本次输出哈希。发生改名、排序、删除重建或官方另存时，按当前配置核对业务键与真实序号，再确定 `configVersion` 和文件身份。[请求参数和源码](../native-save-config.zh-CN.md#在原生存档图中绑定普通成就) · [普通成就映射](achievement-configuration.zh-CN.md#在节点图中绑定普通成就)
+
+## 两个项目的最小联合接入
+
+1. 从兼容的国服 7.2 空白实验关卡开始，保持原生存档模板尚未注册。联合试验需要本关卡已有一条普通成就。若还没有业务所需条目，先在官方编辑器的实验关卡登记，确认开关与结算设置，保存并取副本。用 `scene_inspect_save_config` 确认未注册，用 `scene_inspect_achievements` 读回真实序号、内嵌关卡 ID 和 SHA-256。两个读取请求都传 `{"mapPath":"<实验副本.gil>"}`。
+2. 创建 `create.json`。按工具合同固定 `target`、`donor`、`witness` 的路径、哈希和关卡 ID，并补上供体模板／结构 ID、见证图 ID、供体成员名、玩家图源码及 `testCopyConfirmed: true`。源码先判空再读单行整数，以同一玩家为作用对象。将本关卡的普通成就以业务键绑定到 `achievementBindings`，使用目标副本的文件身份。用已经复现过的[一键和分步 MCP 路径](#同图存档与普通成就的一键离线候选)核对调用顺序。[请求样例](../native-save-config.zh-CN.md#从未注册副本构建原生存档)
+3. 从仓库根目录运行以下命令。创建成功后，将 `inspect-output.json` 的 `mapPath` 填成回执的输出路径，用两个检查入口回读模板、结构和成就。记录 `outputSha256`、关卡 ID、玩家图 ID 与成就序号，并用[候选验收清单](achievement-configuration.zh-CN.md#验收带玩家图的普通成就候选)核对总开关、登记条目及实际挂载的玩家图。官方导入、首次保存和重开按[同一候选证据](#按同一候选记录证据)采集，之后以同一玩家运行 A 局写入、结算，B 局进入新实例先读并保持只读。
+
+```powershell
+$env:MILIASTRA_ALLOW_LIVE_WRITE = '0'
+node scripts/dev/mcp_cli.mjs call scene_create_native_save create.json
+node scripts/dev/mcp_cli.mjs call scene_inspect_save_config inspect-output.json
+node scripts/dev/mcp_cli.mjs call scene_inspect_achievements inspect-output.json
+```
+
+| 项目 | 实验适配和后续验收 |
+| --- | --- |
+| 《杀戮原塔2》 | 用单整数验证玩家读写，并从正式胜利分支验证一次普通成就触发。完整续玩仍按 TASK-53 单独验证 Run 身份、牌 UID 与升级、遗物计数、随机状态及旧档。 |
+| 《小动物自走棋》 | 先用独立实验局的权威终局结果触发一次普通成就，用单整数验证同一玩家跨实例读取。联机验收核对宿主只提交一次终局，界面回放、快进和重播只消费战斗事件。阵容、商店、冻结和随机状态的完整持久化需独立的结构及升级见证。 |
 
 ## 按同一候选记录证据
 

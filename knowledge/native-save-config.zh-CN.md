@@ -36,7 +36,10 @@ JS
 - `inspectSaveConfig` 核对 GIL 文件种类 `2`，读取地图标识、`f10.f6` 双镜像结构体、配置 ID、内部索引、成员 ID 和类型。默认值当前解码 GUID、整数、布尔值、浮点数、字符串和整数列表的已知载荷形态。其余类型或未识别值标作 `unknown`。整数列表可读回 `encodedDefaultLength`，平台 `innerLength` 仍待实测。
 - `libraryRegistered` 表示该配置 ID 的 `f6` 库条目是否注册。国服 7.2 局内存档结构体使用 `33` 类页签和 `4600` 条目。无该区或无法读取返回 `null`。`nodeReferences` 给出结构体 ID 同时匹配 `f10.f2` 内角色链接和引脚类型的所有定义 ID，`nodeReferencesByGraphType` 按图类型提供同一证据。国服 7.2 声明校验只要求 `20000` 服务器图的拼装、拆分和修改三种定义各自唯一。
 - 模板区没有模板记录时返回 `templateStatus: "absent"`。模板 ID、名称可读时返回 `"observed"`，并通过 `f6` 中类型 `31` 页签的 `4400` 条目核对注册。遇到无法读回的记录、未知布局，或没有模板记录却存在 `4400` 注册时，返回 `"unknown"`，可读记录仍保留在 `templates`。具名模板可声明 `expected.template.name` 和可选 `templateId`，用于核对身份、名称和注册。国服 7.2 中有且仅有一个已注册的模板、并且只有见证的单槽时，可以核验 `enabled` 和 `entries`。未绑定的槽对应空数组，已绑定的槽返回结构体名称、`structId` 和 `outerLength`。其他布局的开关、条目和运行时玩家变量仍待取证。
+- 国服 7.2 的只读入口另支持同一首槽形态绑定「两个整数、一个整数列表」的结构。已见外层长度为 `1`、`2`、`106`、`107`，三个默认值须可读，整数列表默认载荷须含两个元素，注册与服务器节点仍按已有规则核验。官方实验结构 `LabRunState` 的成员为 `hp=0`、`schemaVersion=0`、`deck=[0,0]`。未绑定样本 `14c9d3128454` 的列表载荷只记录 packed 默认元素，声明中的平台 `innerLength` 仍为 `unknown`。混合槽的配置写入、玩家图编译与旧档恢复保持现有门槛。
 - 对比同一实验关卡连续导出时，查看 `evidence.saveLibrary`。它记录根字段 `f31` 的有无，每个 `f31` 与 `f31.f1` 完整 wire 字段的 SHA-256，以及其直接子字段的编号、线型和次数。`fields: null` 表示对应载荷无法解析为 Protobuf 字段。遇到无法读取或重复的 `f31`，`templateRecordCount` 为 `null`，仍可核对独立可读的结构体证据。指纹变化只表明字节变化。
+- 国服 7.2 同一实验关卡的两次官档（`df15622a4b0f`、`33e5088f661a`）具有相同的模板记录 `f31.f1`。后件另有两条长度定界的试玩临时数据记录 `f31.f3`。`scene_inspect_save_config` 和 `scene_validate_save_config` 仍可回读唯一模板及其已知单槽。试玩记录只计入外层 wire 指纹与形状，内部值和试玩持久性仍为 `unknown`。容量匹配仍核对完整 `f31`，副本写入仍要求原先见证的单记录形态。
+- `issues` 中的 `UNSUPPORTED_STRUCTURE_RECORD` 可附带 `structureRecord`。当原生结构体的配置 ID 和双镜像已能解码，但外层或镜像校验失败时，记录 `structId`、失败的校验项 `conflicts`，以及 `internalId` 和 `memberCount` 的外层值与两份镜像值。存储的整数按原值返回十进制字符串，缺少的外层字段为 `null`，镜像成员数是读取到的条目数。`libraryRegistered` 按同一配置 ID 核对相应版本的库注册，无法读取时为 `null`。这些字段用于排查候选和采集后续对照，结构体校验仍为 `unknown`。
 - `validateSaveConfig` 逐项返回 `verified`、`mismatch` 或 `unknown`。每个声明的结构体还须有库注册和三个各自唯一的结构体节点定义。任何已知不符时总状态为 `mismatch`，其余无法核对的声明为 `unknown`。`verified` 只覆盖调用的 GIL 与声明。`evidence.fileSha256` 是读取时的文件哈希，`officialImport` 与 `persistence` 为 `unknown`。
 - 声明校验拒绝未知字段类型、重复结构体名称或 ID、重复成员名称、错误默认值及超过已声明内层长度的默认列表。采用公开的结构体成员数 `50`、模板结构体条目数 `100`、外层长 `200`。参考 [编辑项范围限制](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh74ae9fsg8i)。
 
@@ -60,8 +63,14 @@ JS
 | 关闭，单槽已绑定一个整数成员的结构，外长度 1 | `42/10000` | `ba68cedca8594d7cf82c79a6464d043ab457d1e2f4479d5af603fbd65decb042` |
 | 启用，单槽绑定一个整数成员的结构，外长度 1 | `42/10000` | `79bcaed3d5f122d39d85affe63fe970424b1a8361716d6df9adc64cc006d479e` |
 | 启用，同一结构和槽，外长度 2 | `84/10000` | `f22380868803fd4b0fa1bea54ec73f0956dff8210aba9adf01dfc301ebefb6fa` |
+| 启用，单槽绑定 `LabRunState`，外长度 1 | `94/10000` | `156856dd0fdea61864ad50f7fdce6887589058991d9b1ee38a6c0c21ce47e49b` |
+| 启用，同一 `LabRunState` 和槽，外长度 2 | `188/10000` | `374f871e1c9fe7253d74fd69e66d9c4204784384b9773c2869ce535bf2e192ea` |
+| 启用，同一 `LabRunState` 和槽，外长度 106 | `9964/10000` | `dcdfb3469ea66648a1d330fbc7a2fe42a3f8766ec707b2ef8b1f9def979edab0` |
+| 启用，同一 `LabRunState` 和槽，外长度 107，面板标为容量超限 | `10058/10000` | `4346fa2055f021758c785605503d974540898c4033701c4507083c3dfc3948b1` |
 
 `capacity.evidence` 中的 `kind` 为 `official-panel-observation`。`sourceSha256` 标识归档见证，`profileSha256` 标识匹配的配置字节。`inputPanel: "observed"` 表示输入 GIL 与归档读数的见证逐字节相同。另一份 GIL 匹配同一配置时返回 `inputPanel: "unknown"`，该文件的官方容量仍待实测。`scene_apply_save_config` 回执根据实际写出的 GIL 副本重新匹配 `capacity`。配置组合未命中时，`capacity.status` 为 `unknown`，`observedUsage` 为 `null`。完全没有模板、外长度 3、多槽、其他结构和版本均不属于归档配置。
+
+同一实验槽的外长 `106` 和 `107` 官档仅在 `f31` 的槽长度值和相关保存差异上有变化。长度 `107` 超过数据量上限但仍可由编辑器保存，长度 (107 < 200) 的结构计数可在限额内。声明匹配与容量报告均只覆盖静态证据。超限状态的试玩和发布未在这两份快照中执行。
 
 ## 局内存档升级对比
 

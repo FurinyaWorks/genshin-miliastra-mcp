@@ -81,6 +81,102 @@ test('an unreadable save-library section leaves independent structure evidence u
   assert.deepEqual(fs.readFileSync(mapPath),altered);
 });
 
+test('CN 7.2 reads a unique template beside opaque playtest records without admitting them to the writer',t=>{
+  const {mapPath,bytes}=fixture(t,{editorVersion:'CNRELWin7.2.0',readableTemplate:true,integerStructure:true,boundTemplate:true,outerLength:2});
+  const before=inspectSaveConfig({mapPath}),payload=container(bytes),template=one(payload,31);
+  const previews=[field(3,2,Buffer.from([0])),field(3,2,field(102,2,Buffer.from([255])))];
+  const inputFor=(...siblings)=>wrap(bytes,replace(payload,31,2,Buffer.concat([template,...siblings])));
+  const input=inputFor(...previews);
+  fs.writeFileSync(mapPath,input);
+
+  const result=inspectSaveConfig({mapPath});
+  assert.deepEqual(result.templates,before.templates);
+  assert.equal(result.enabledTemplateId,before.enabledTemplateId);
+  assert.equal(result.templateStatus,'observed');
+  const [previousSection]=before.evidence.saveLibrary.sections,[section]=result.evidence.saveLibrary.sections;
+  assert.deepEqual(section.templateRecords,previousSection.templateRecords);
+  assert.notEqual(section.wireSha256,previousSection.wireSha256);
+  assert.deepEqual(section.fields,[{number:1,wireType:2,count:1},{number:3,wireType:2,count:2}]);
+  const expected={template:{name:'TestTemplate',enabled:true,entries:[{structure:'TestRow',outerLength:2}]}};
+  assert.equal(validateSaveConfig({mapPath,expected}).status,'verified');
+  assert.equal(result.capacity.status,'unknown');
+  assert.equal(result.evidence.persistence,'unknown');
+  assert.throws(()=>applySaveConfig({mapPath,mapping:{sourceSha256:result.evidence.fileSha256,levelIdentity:result.mapId},
+    template:{templateId:result.enabledTemplateId,enabled:false},testCopyConfirmed:true},path.dirname(mapPath)),
+  {code:'SAVE_CONFIG_LAYOUT_UNSUPPORTED'});
+  assert.deepEqual(fs.readFileSync(mapPath),input);
+
+  for(const extra of [field(3,0,1),field(4,2,Buffer.alloc(0)),template]){
+    fs.writeFileSync(mapPath,inputFor(...previews,extra));
+    const unsupported=inspectSaveConfig({mapPath});
+    assert.equal(unsupported.templateStatus,'unknown');
+    assert.equal(unsupported.enabledTemplateId,null);
+    assert.ok(unsupported.templates.every(item=>item.entries===null));
+    assert.equal(validateSaveConfig({mapPath,expected}).status,'unknown');
+  }
+});
+
+test('CN 7.2 reads the witnessed mixed single slot and keeps the inner length and write eligibility unverified',t=>{
+  const {mapPath,bytes}=fixture(t,{editorVersion:'CNRELWin7.2.0',readableTemplate:true,boundTemplate:true});
+  const root=container(bytes),graph=one(root,10),templateId=1073741825;
+  let record=one(graph,6);
+  for(const side of [1,2]){
+    const mirror=fields(one(record,side));
+    const [integer,,,list]=mirror.filter(part=>part.id===3);
+    let second=replace(integer.data,5,2,Buffer.from('revision'));
+    second=replace(second,501,2,Buffer.from('revision'));
+    second=replace(second,503,0,2);
+    const third=replace(list.data,503,0,3);
+    const retained=mirror.filter(part=>part.id!==3||part===integer);
+    const revised=retained.map(part=>part.raw);
+    revised.splice(retained.indexOf(integer)+1,0,field(3,2,second),field(3,2,third));
+    record=replace(record,side,2,Buffer.concat(revised));
+  }
+  record=replace(record,4,0,3);
+  const mixed=replace(root,10,2,replace(graph,6,2,record));
+  const source=wrap(bytes,mixed);
+  fs.writeFileSync(mapPath,source);
+  const result=inspectSaveConfig({mapPath});
+  const entry={structure:'TestRow',structId:1077936131,outerLength:1};
+  assert.equal(result.enabledTemplateId,templateId);
+  assert.deepEqual(result.templates[0].entries,[entry]);
+  assert.deepEqual(result.configurationLimits.outerLength.observations,[{
+    templateId,structId:entry.structId,limit:200,observed:1,knownLowerBound:1,status:'within-limit',
+  }]);
+  const declared={template:{name:'TestTemplate',templateId,enabled:true,entries:[entry]},structures:[{
+    name:'TestRow',fields:[expectedRow.fields[0],{name:'revision',type:'整数',default:7},expectedRow.fields[3]],
+  }]};
+  assert.equal(validateSaveConfig({mapPath,expected:declared}).status,'verified');
+  const withLength={...declared,structures:[{name:'TestRow',fields:[
+    ...declared.structures[0].fields.slice(0,2),{...expectedRow.fields[3],innerLength:2},
+  ]}]};
+  const checked=validateSaveConfig({mapPath,expected:withLength});
+  assert.equal(checked.status,'unknown');
+  assert.deepEqual(checked.checks.filter(check=>check.status==='unknown'),[{path:'structures.TestRow.fields.samples.innerLength',status:'unknown'}]);
+  assert.equal(result.capacity.status,'unknown');
+  assert.equal(result.evidence.persistence,'unknown');
+  assert.throws(()=>applySaveConfig({mapPath,mapping:{sourceSha256:result.evidence.fileSha256,levelIdentity:result.mapId},
+    template:{templateId,enabled:false},testCopyConfirmed:true},path.dirname(mapPath)),{code:'SAVE_CONFIG_LAYOUT_UNSUPPORTED'});
+  assert.deepEqual(fs.readFileSync(mapPath),source);
+
+  const nativeTabRemoved=fields(one(root,6)).filter(part=>!fields(part.data).some(inner=>inner.id===1&&inner.value===33n));
+  fs.writeFileSync(mapPath,wrap(bytes,replace(mixed,6,2,Buffer.concat(nativeTabRemoved.map(part=>part.raw)))));
+  const unregistered=inspectSaveConfig({mapPath});
+  assert.equal(unregistered.templates[0].libraryRegistered,true);
+  assert.equal(unregistered.enabledTemplateId,null);
+  assert.equal(unregistered.templates[0].entries,null);
+
+  const library=one(root,31),template=one(library,1),body=one(template,2),slot=one(body,2);
+  for(const [outerLength,readable] of [[2,true],[106,true],[107,true],[3,false]]){
+    const resized=replace(body,2,2,replace(slot,3,0,outerLength));
+    const saves=replace(library,1,2,replace(template,2,2,resized));
+    fs.writeFileSync(mapPath,wrap(bytes,replace(mixed,31,2,saves)));
+    const inspected=inspectSaveConfig({mapPath});
+    assert.deepEqual(inspected.templates[0].entries,readable?[{...entry,outerLength}]:null);
+    assert.equal(inspected.capacity.status,'unknown');
+  }
+});
+
 test('validation checks dynamic structure and member IDs when supplied',t=>{
   const {mapPath,bytes}=fixture(t);
   const row={...expectedRow,internalId:13,fields:expectedRow.fields.map((member,i)=>({...member,memberId:i+1}))};
@@ -111,6 +207,46 @@ test('native structure readback exposes the wire ID, exact node references and d
   const reordered={...expectedRow,fields:[...expectedRow.fields].reverse()};
   assert.equal(validateSaveConfig({mapPath,expected:{structures:[reordered]}}).status,'mismatch');
   assert.deepEqual(fs.readFileSync(mapPath),bytes);
+});
+
+test('Ayaya-shaped structure conflicts expose wire counts and registration without verifying the structure',t=>{
+  const {mapPath,bytes}=fixture(t,{editorVersion:'CNRELWin7.2.0',registration:false,invalidMemberCount:true});
+  const root=container(bytes),library=one(root,10);
+  let record=one(library,6);
+  for(const side of [1,2]){
+    const mirror=one(record,side);
+    const firstMember=fields(mirror).find(part=>part.id===3).data;
+    let fifthMember=replace(firstMember,5,2,Buffer.from('revision'));
+    fifthMember=replace(fifthMember,501,2,Buffer.from('revision'));
+    fifthMember=replace(fifthMember,503,0,5);
+    record=replace(record,side,2,Buffer.concat([mirror,field(3,2,fifthMember)]));
+  }
+  record=replace(record,3,0,11);
+  const diagnostic=replace(root,10,2,replace(library,6,2,record));
+
+  for(const [payload,libraryRegistered] of [
+    [diagnostic,false],
+    [Buffer.concat(fields(diagnostic).filter(part=>part.id!==6).map(part=>part.raw)),null],
+  ]){
+    const input=wrap(bytes,payload);
+    fs.writeFileSync(mapPath,input);
+    const inspected=inspectSaveConfig({mapPath});
+    const rejected=inspected.issues.find(issue=>issue.code==='UNSUPPORTED_STRUCTURE_RECORD');
+    assert.equal(rejected.index,0);
+    assert.deepEqual(rejected.structureRecord,{
+      structId:1077936131,internalId:{outer:'11',mirrors:['13','13']},
+      memberCount:{outer:'3',mirrors:[5,5]},conflicts:['internalId','memberCount'],libraryRegistered,
+    });
+    assert.equal(inspected.structureStatus,'unknown');
+    assert.deepEqual(inspected.structures,[]);
+    assert.equal(inspected.templateStatus,'absent');
+    assert.equal(inspected.capacity.status,'unknown');
+    assert.equal(inspected.evidence.persistence,'unknown');
+    const checked=validateSaveConfig({mapPath,expected:{structures:[expectedRow]}});
+    assert.equal(checked.status,'unknown');
+    assert.deepEqual(checked.issues,inspected.issues);
+    assert.deepEqual(fs.readFileSync(mapPath),input);
+  }
 });
 
 test('opaque templates, inner lengths, and platform evidence never match by assumption',t=>{

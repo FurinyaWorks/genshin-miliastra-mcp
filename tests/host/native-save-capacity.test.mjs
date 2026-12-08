@@ -21,8 +21,8 @@ test('MCP keeps capacity unknown for an unmeasured CN 7.2 single-slot configurat
   const validate = tools.find(tool => tool.name === 'scene_validate_save_config');
   assert.equal(inspect.readOnly, true);
   assert.equal(validate.readOnly, true);
-  assert.deepEqual(Object.keys(inspect.shape), ['mapPath']);
-  assert.deepEqual(Object.keys(validate.shape), ['mapPath','expected']);
+  assert.deepEqual(Object.keys(inspect.schema.shape), ['mapPath']);
+  assert.deepEqual(Object.keys(validate.schema.shape), ['mapPath','expected']);
 
   const unknown = {status:'unknown', documentedLimit:10000, observedUsage:null, unit:null};
   const observation = await invokeTool(inspect, {mapPath:file});

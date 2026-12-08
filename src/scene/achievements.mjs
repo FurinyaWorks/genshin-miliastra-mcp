@@ -12,7 +12,13 @@ const officialGuide = 'https://act.mihoyo.com/ys/ugc/tutorial/detail/mh65jrr2yj3
 const cn72 = 'CNRELWin7.2.0';
 const observedEditorVersions = ['CNRELWin7.1.0', cn72];
 const descriptionField = 4;
+const ultimateIconField = 501;
+const maxUltimateIconWireBytes = 2 * 1024 * 1024;
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+const iconMarkers = [0xe0, 0xdb, 0xdb, 0xc0, 0xc4, 0xc4, 0xc4, 0xc4, 0xda];
+// Witnessed baseline frame: 1024 × 1024, 8-bit, three components, 4:2:0 sampling.
+const iconFrame = Buffer.from('080400040003012200021101031101', 'hex');
+const iconScan = Buffer.from('03010002110311003f00', 'hex');
 
 function unsupported(fieldPath, message) {
   fail('ACHIEVEMENT_LAYOUT_UNSUPPORTED', message, {fieldPath});
@@ -72,7 +78,62 @@ function readObservedSwitch(parts, id, unknownFieldPaths) {
   return true;
 }
 
-function readAchievementConfiguration(parts, editorVersion) {
+function validIconHuffmanTable(table, id) {
+  if (table.length < 18 || table[0] !== id) return false;
+  let entries = 0, remaining = 1;
+  for (const count of table.subarray(1, 17)) {
+    remaining = remaining * 2 - count;
+    if (remaining < 1) return false;
+    entries += count;
+  }
+  return entries === table.length - 17 && entries <= 256;
+}
+
+function witnessedIconJpeg(bytes) {
+  const end = bytes.length - 2;
+  if (end < 4 || bytes.readUInt16BE(0) !== 0xffd8 || bytes.readUInt16BE(end) !== 0xffd9) return false;
+  const segments = [];
+  let cursor = 2;
+  for (const marker of iconMarkers) {
+    if (cursor + 4 > end || bytes[cursor] !== 0xff || bytes[cursor + 1] !== marker) return false;
+    const size = bytes.readUInt16BE(cursor + 2);
+    const next = cursor + 2 + size;
+    if (size < 2 || next >= end) return false;
+    segments.push(bytes.subarray(cursor + 4, next));
+    cursor = next;
+  }
+  const [jfif, luma, chroma, frame, ...tablesAndScan] = segments;
+  const scan = tablesAndScan.pop();
+  if (jfif.length !== 14 || jfif.subarray(0, 5).toString('latin1') !== 'JFIF\0' ||
+      jfif.readUInt16BE(12) !== 0 || !frame.equals(iconFrame) || !scan.equals(iconScan)) return false;
+  if (![luma, chroma].every((table, id) => table.length === 65 && table[0] === id &&
+      table.subarray(1).every(value => value !== 0))) return false;
+  const tableIds = [0x00, 0x10, 0x01, 0x11];
+  if (!tablesAndScan.every((table, index) => validIconHuffmanTable(table, tableIds[index]))) return false;
+  // A single baseline scan can contain literal FF only as the stuffed sequence FF 00.
+  for (; cursor < end; cursor++) {
+    if (bytes[cursor] === 0xff && bytes[++cursor] !== 0) return false;
+  }
+  return true;
+}
+
+function readUltimateIcon(parts) {
+  const matches = parts.filter(part => part.id === ultimateIconField);
+  const [part] = matches;
+  if (matches.length !== 1 || part.wire !== 2 || part.data.length > maxUltimateIconWireBytes) return null;
+  try {
+    // The official editor stores JPEG byte values as UTF-8 encoded Latin-1 code points.
+    const encoded = utf8.decode(part.data);
+    if (/[^\u0000-\u00ff]/u.test(encoded)) return null;
+    const bytes = Buffer.from(encoded, 'latin1');
+    if (!Buffer.from(bytes.toString('latin1'), 'utf8').equals(part.data) || !witnessedIconJpeg(bytes)) return null;
+    return {mimeType: 'image/jpeg', sha256: sha(bytes), width: 1024, height: 1024, byteLength: bytes.length};
+  } catch {
+    return null;
+  }
+}
+
+function readAchievementConfiguration(parts, editorVersion, readUltimateMetadata) {
   const ultimateName = asText(optionalField(parts, 3, 2, `${achievementPath}.`), `${achievementPath}.f3`);
   const unknownFieldPaths = new Set(parts.filter(part => ![3, 4].includes(part.id)).map(part => `${achievementPath}.f${part.id}`));
   const ordinaryRecords = new Map();
@@ -100,25 +161,27 @@ function readAchievementConfiguration(parts, editorVersion) {
       entry.every(field => [1, 2, descriptionField, 6].includes(field.id));
     return {serial, name, rarity: rarityCode === 1 || defaultGold ? 'gold' : null, rarityCode, threshold, description};
   });
-  const switchContext = parts.filter(part => ![4, 5, 6].includes(part.id));
+  const icon = readUltimateMetadata && editorVersion === cn72 ? readUltimateIcon(parts) : null;
+  const switchContext = parts.filter(part => ![4, 5, 6].includes(part.id) && !(icon && part.id === ultimateIconField));
   const [marker, title] = switchContext;
   // Both official switch pairs share this nonempty CN 7.2 domain layout.
   const observedSwitchLayout = editorVersion === cn72 && switchContext.length === 2 &&
     marker.id === 2 && marker.wire === 0 && marker.value === 1n &&
     title.id === 3 && Boolean(ultimateName) && ordinary.length > 0;
+  if (observedSwitchLayout && icon) unknownFieldPaths.delete(`${achievementPath}.f${ultimateIconField}`);
   return {
     configuration: {
       enabled: observedSwitchLayout ? readObservedSwitch(parts, 5, unknownFieldPaths) : null,
       allowRoomSettlement: observedSwitchLayout ? readObservedSwitch(parts, 6, unknownFieldPaths) : null,
       ordinary,
-      ultimate: ultimateName === null ? null : {name: ultimateName, serial: null, icon: null},
+      ultimate: ultimateName === null ? null : {name: ultimateName, serial: null, icon: observedSwitchLayout ? icon : null},
     },
     ordinaryRecords,
     unknownFieldPaths: [...unknownFieldPaths],
   };
 }
 
-function readAchievementSnapshot(file, bytes, sourceSha256) {
+function readAchievementSnapshot(file, bytes, sourceSha256, readUltimateMetadata = false) {
   let payload;
   try {
     payload = container(bytes);
@@ -133,7 +196,7 @@ function readAchievementSnapshot(file, bytes, sourceSha256) {
   const editorVersion = version ? asText(optionalField(messageFields(version.data, 'f29'), 1, 2, 'f29.'), 'f29.f1') : null;
   const peripheral = optionalField(root, 25, 2, '');
   const domain = peripheral && optionalField(messageFields(peripheral.data, 'f25'), 3, 2, 'f25.');
-  const decoded = domain ? readAchievementConfiguration(messageFields(domain.data, achievementPath), editorVersion) : null;
+  const decoded = domain ? readAchievementConfiguration(messageFields(domain.data, achievementPath), editorVersion, readUltimateMetadata) : null;
   return {
     inspection: {
       mapPath: file,
@@ -155,14 +218,14 @@ function readAchievementSnapshot(file, bytes, sourceSha256) {
   };
 }
 
-function inspectBytes(file, bytes) {
-  return readAchievementSnapshot(file, bytes, sha(bytes)).inspection;
+function inspectBytes(file, bytes, {readUltimateMetadata = false} = {}) {
+  return readAchievementSnapshot(file, bytes, sha(bytes), readUltimateMetadata).inspection;
 }
 
 // Cross-checked against the official screenshot and teaching GIL. Unresolved fields stay null.
 export function inspectAchievements({mapPath}) {
   const {file, bytes} = readMap(mapPath);
-  return inspectBytes(file, bytes);
+  return inspectBytes(file, bytes, {readUltimateMetadata: true});
 }
 
 export {inspectBytes as inspectAchievementBytes};
