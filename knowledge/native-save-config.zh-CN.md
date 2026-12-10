@@ -37,6 +37,7 @@ JS
 - `libraryRegistered` 表示该配置 ID 的 `f6` 库条目是否注册。国服 7.2 局内存档结构体使用 `33` 类页签和 `4600` 条目。无该区或无法读取返回 `null`。`nodeReferences` 给出结构体 ID 同时匹配 `f10.f2` 内角色链接和引脚类型的所有定义 ID，`nodeReferencesByGraphType` 按图类型提供同一证据。国服 7.2 声明校验只要求 `20000` 服务器图的拼装、拆分和修改三种定义各自唯一。
 - 模板区没有模板记录时返回 `templateStatus: "absent"`。模板 ID、名称可读时返回 `"observed"`，并通过 `f6` 中类型 `31` 页签的 `4400` 条目核对注册。遇到无法读回的记录、未知布局，或没有模板记录却存在 `4400` 注册时，返回 `"unknown"`，可读记录仍保留在 `templates`。具名模板可声明 `expected.template.name` 和可选 `templateId`，用于核对身份、名称和注册。国服 7.2 中有且仅有一个已注册的模板、并且只有见证的单槽时，可以核验 `enabled` 和 `entries`。未绑定的槽对应空数组，已绑定的槽返回结构体名称、`structId` 和 `outerLength`。其他布局的开关、条目和运行时玩家变量仍待取证。
 - 国服 7.2 的只读入口另支持同一首槽形态绑定「两个整数、一个整数列表」的结构。已见外层长度为 `1`、`2`、`106`、`107`，三个默认值须可读，整数列表默认载荷须含两个元素，注册与服务器节点仍按已有规则核验。官方实验结构 `LabRunState` 的成员为 `hp=0`、`schemaVersion=0`、`deck=[0,0]`。未绑定样本 `14c9d3128454` 的列表载荷只记录 packed 默认元素，声明中的平台 `innerLength` 仍为 `unknown`。混合槽的配置写入、玩家图编译与旧档恢复保持现有门槛。
+- 单槽整数列表实验识别 `RunSave { data: int[] }`。槽必须绑定已注册的结构，外长固定为 `1`，默认列表为空或全零。`nativeSaveSlot` 从启用模板读回 `templateId`、`structId`、`slotKey` 和 `outerLength`，其中槽位键是 `1_chip_1`。`RunSave` 和 `data` 分别是结构体名和成员名。`encodedDefaultLength` 只计 GIL 默认载荷里的元素，内层最大长度 `innerLength` 在缺少官方字节对照时仍为 `null`。
 - 对比同一实验关卡连续导出时，查看 `evidence.saveLibrary`。它记录根字段 `f31` 的有无，每个 `f31` 与 `f31.f1` 完整 wire 字段的 SHA-256，以及其直接子字段的编号、线型和次数。`fields: null` 表示对应载荷无法解析为 Protobuf 字段。遇到无法读取或重复的 `f31`，`templateRecordCount` 为 `null`，仍可核对独立可读的结构体证据。指纹变化只表明字节变化。
 - 国服 7.2 同一实验关卡的两次官档（`df15622a4b0f`、`33e5088f661a`）具有相同的模板记录 `f31.f1`。后件另有两条长度定界的试玩临时数据记录 `f31.f3`。`scene_inspect_save_config` 和 `scene_validate_save_config` 仍可回读唯一模板及其已知单槽。试玩记录只计入外层 wire 指纹与形状，内部值和试玩持久性仍为 `unknown`。容量匹配仍核对完整 `f31`，副本写入仍要求原先见证的单记录形态。
 - `issues` 中的 `UNSUPPORTED_STRUCTURE_RECORD` 可附带 `structureRecord`。当原生结构体的配置 ID 和双镜像已能解码，但外层或镜像校验失败时，记录 `structId`、失败的校验项 `conflicts`，以及 `internalId` 和 `memberCount` 的外层值与两份镜像值。存储的整数按原值返回十进制字符串，缺少的外层字段为 `null`，镜像成员数是读取到的条目数。`libraryRegistered` 按同一配置 ID 核对相应版本的库注册，无法读取时为 `null`。这些字段用于排查候选和采集后续对照，结构体校验仍为 `unknown`。
@@ -238,9 +239,9 @@ MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_build_nativ
 
 ## 从未注册副本构建原生存档
 
-`scene_create_native_save` 面向兼容的 CNRELWin7.2.0 未注册副本。工具使用固定版本的注册见证和玩家图见证，在内部依次复制启用的单槽单整数注册、按需添加界面按钮、分配并挂载玩家图、编译调用者源码。目标无需预先创建空玩家图。已占用的存档配置由工具拒绝，可在已有注册及空图槽上用 `scene_build_native_save_graph` 构建。
+`scene_create_native_save` 面向兼容的 CNRELWin7.2.0 未注册副本。工具使用固定版本的注册见证和玩家图见证，在内部依次复制启用的单槽注册、按需登记信号和添加界面按钮、分配并挂载玩家图、编译调用者源码。目标无需预先创建空玩家图。已占用的存档配置由工具拒绝，可在已有注册及空图槽上用 `scene_build_native_save_graph` 构建。
 
-为三个 GIL 分别提供 `mapPath`、文件的 `sourceSha256` 和内嵌 `levelIdentity`。`donor` 另附该 GIL 中已启用的 `templateId` 与其 `structId`。`witness` 另附含原生读写节点的 `graphId`。`member` 须与注册中的整数成员名一致。下面的 ID 对应离线验证所用的三个角色。
+为三个 GIL 分别提供 `mapPath`、文件的 `sourceSha256` 和内嵌 `levelIdentity`。`donor` 另附该 GIL 中已启用的 `templateId` 与其 `structId`。`witness` 另附含原生读写节点的 `graphId`。`member` 须与注册中的整数成员名一致，使用 `RunSave` 时填 `data`。下面的 ID 对应历史单整数离线验证所用的三个角色。
 
 ```json
 {
@@ -262,6 +263,14 @@ MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_create_nati
 ```
 
 成功时 `mapPath` 指向本次在工作区发布的唯一候选副本。回执含三个输入和输出的 SHA-256、模板和结构身份、已挂载的玩家图 ID 及图哈希。读取见证、组装、类型检查、编译或读回失败时均不发布候选。三个输入文件保留原字节。`verification` 记录静态读回，官方导入、运行及跨局持久性均为 `unknown`。若 `capacity` 匹配已有观测配置，可通过其 `evidence.sourceSha256` 追溯原观测 GIL。候选本身的官方占用需另行实测。
+
+## 单局整数列表实验
+
+列表版继续用 `native-save-v1`。`__MCP_NATIVE_SAVE_ROW_COUNT__` 占位仅供读取外层行数，在外层恰有一行的分支内用 `__MCP_NATIVE_SAVE_READ__` 读完整整数列表。`__MCP_NATIVE_SAVE_WRITE__` 接收一个已连接的整数列表，写成唯一 `RunSave` 记录，清档的列表长度为 `0`。构图只把原生 Get/Set 的固定变量名引脚绑定到读回的槽位键。整图复制核对原生 Get/Set 的已存在绑定，正确见证按原字节复制，错误绑定会拒绝。
+
+`scene_create_native_save` 的可选 `signals` 先登记请求与应答信号。权威类型和顺序取自保存文件中的注册定义，`runSaveRequest` 的业务参数依次为 `reqId`、`op`、`declaredLen`、`checksum`、`data`，`runSaveAck` 的业务参数依次为 `reqId`、`status`、`declaredLen`、`checksum`、`data`。两者前四项是整数，末项是整数列表。Genshin-TS 的客户端发送定义在业务参数前另有接收玩家实体。示例监听边界为同关卡唯一在场玩家。
+
+`examples/native-run-save/probe-sources.mjs` 的 `runSaveProbeSources(length)` 从实验选定值同步生成玩家图长度常量和 Lua 参数。当前实验选 `64`，平台内层声明、面板数据量和官方信号完整来回仍需分别取证。现有官方 GIL 对照只支持归档中的布局与读数。[实验状态和收口条件](notes/native-persistence-integration.zh-CN.md#单局整数列表实验交付状态)
 
 ## 在原生存档图中绑定普通成就
 
