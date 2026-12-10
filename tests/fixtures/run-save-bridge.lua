@@ -115,15 +115,18 @@ click.verifyRejectedRun()
 assert(#messages == before, "noninteger check must be client-side")
 assert(lines[#lines]:find("case=non-integer phase=reject reqId=- status=ERR_REJECTED passed=true", 1, true))
 local cases = {"non-integer", "stale", "length", "checksum", "overlong"}
-local last = 1
+local lastAccepted, nextId = 1, 2
 for _, name in ipairs(cases) do
+    local rejectedId
     if name ~= "non-integer" then
         before = #messages
         click.verifyRejectedRun()
         assert(#messages == before + 1)
         local packet = messages[#messages]
+        rejectedId = packet[1]
         assert(packet[2] == 1, "malformed request must attempt a write")
-        assert(packet[1] == (name == "stale" and last or last + 1))
+        assert(packet[1] == (name == "stale" and lastAccepted or nextId))
+        if name ~= "stale" then nextId = nextId + 1 end
         assert(packet[3] == (name == "length" and 2 or name == "overlong" and 65 or 1))
         assert(packet[4] == (name == "checksum" and 1 or 0))
         assert(#packet[5] == (name == "overlong" and 65 or 1))
@@ -141,11 +144,16 @@ for _, name in ipairs(cases) do
     click.verifyRejectedRun()
     assert(#messages == before + 1)
     local readback = messages[#messages]
-    last = last + 1
-    assert(readback[1] == last and readback[2] == 2 and #readback[5] == 0)
-    receive("runSaveAck", {last, 1, 64, expectedChecksum, data})
+    assert(readback[1] == nextId and readback[2] == 2 and #readback[5] == 0)
+    lastAccepted, nextId = nextId, nextId + 1
+    if rejectedId then
+        local reports = #lines
+        receive("runSaveAck", {rejectedId, 3, 1, 0, {0}})
+        assert(#lines == reports, "the previous rejection ACK must not satisfy a pending readback")
+    end
+    receive("runSaveAck", {lastAccepted, 1, 64, expectedChecksum, data})
     assert(#messages == before + 1, "read ACK must not automatically send the next trial")
-    assert(lines[#lines]:find("case=" .. name .. " phase=readback reqId=" .. last ..
+    assert(lines[#lines]:find("case=" .. name .. " phase=readback reqId=" .. lastAccepted ..
         " status=OK_DATA matched=64 passed=true", 1, true))
 end
 before = #messages
@@ -199,4 +207,4 @@ for _, fault in ipairs({"mismatch", "timeout"}) do
     OnDestroy()
 end
 print = console
-print("RUN_SAVE_PROBE_LUA_OK manual_actions=3 matched_length=64 failure_distinct=true reject_cases=5")
+print("RUN_SAVE_PROBE_LUA_OK manual_actions=3 matched_length=64 failure_distinct=true reject_cases=5 late_ack_ignored=true")

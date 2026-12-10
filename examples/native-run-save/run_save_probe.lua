@@ -66,7 +66,7 @@ local function onRejectAck(_, params)
         passed = status == "OK_DATA" and params[3] == #expected and matches(data, expected)
         reportRejection(name, "readback", pending.id, status, passed)
         if passed then
-            rejectProbe.last = pending.id
+            rejectProbe.lastAccepted = pending.id
             rejectProbe.index = rejectProbe.index + 1
             rejectProbe.readback = false
         end
@@ -94,17 +94,18 @@ local function verifyRejected()
             return
         end
         bridge.close()
-        rejectProbe = {index = 1, last = savedReqId, readback = true}
+        rejectProbe = {index = 1, lastAccepted = savedReqId, nextId = savedReqId + 1, readback = true}
         script:RegisterServerSignalHandler("runSaveAck", onRejectAck)
         return
     end
 
     local name = rejectCases[rejectProbe.index]
     if not name or rejectProbe.pending or rejectProbe.failed then return end
-    local id, op, length, sum, data = rejectProbe.last + 1, 2, 0, 0, {}
+    local replay = not rejectProbe.readback and name == "stale"
+    local id = replay and rejectProbe.lastAccepted or rejectProbe.nextId
+    local op, length, sum, data = 2, 0, 0, {}
     if not rejectProbe.readback then
         op, length, data = 1, 1, {0}
-        if name == "stale" then id = rejectProbe.last end
         if name == "length" then length = 2 end
         if name == "checksum" then sum = 1 end
         if name == "overlong" then
@@ -117,6 +118,7 @@ local function verifyRejected()
             for index = 2, length do data[index] = 0 end
         end
     end
+    if not replay then rejectProbe.nextId = id + 1 end
     rejectProbe.pending = {id = id, elapsed = 0}
     local signal = game.ServerSignal("runSaveRequest")
     signal:AddInt(id)
