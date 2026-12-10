@@ -21,6 +21,8 @@ const opaque = Buffer.from([0xff, 0xfe, 0xfd]);
 const namePin = name => msg(4, msg(1, num(1, 3), num(2, 1)), msg(3, num(1, 5), msg(105, text(1, name))), num(4, 6));
 const port = (kind, index) => msg(1, num(1, kind), ...(index ? [num(2, index)] : []));
 const receiver = (source = 1) => msg(4, port(3, 0), num(4, 1), msg(5, num(1, source), msg(2, num(1, 4)), msg(3, num(1, 4))));
+const eventOutput = (type = 1) => msg(4, port(4, 0), msg(2, num(1, 4)), num(4, type));
+const mountLocator = id => msg(13, msg(1, msg(1, num(1, 1), num(2, id), num(501, 20000))));
 const listPort = msg(4, port(4, 0), num(4, 26), field(99, 2, opaque));
 const getNode = (index, name, source) => msg(3, num(1, index), field(2, 2, one(info[0], 1)),
   receiver(source), namePin(name), listPort, msg(10, ...info));
@@ -29,9 +31,12 @@ const setInfo = [header(10001, 22000, 22), ...info.slice(1)];
 const affiliation = (metadata, kind) => msg(7, msg(1, ...metadata), msg(2, num(1, kind)), field(3, 2, opaque));
 const graph = (witness, name = 'Player Graph', {
   nativeKey = '1_chip_1', nativeSetKey, ordinaryKey, typedOrdinaryKey, ordinarySource, missingGetAffiliation,
+  creationConcrete = 71, creationOutput = 1,
 } = {}) => Buffer.concat([
   header(10000, 21001, graphId), text(2, name),
-  msg(3, num(1, 1), field(2, 2, one(header(10001, 22000, 71), 1)), msg(8, num(1, 7), msg(100, num(1, 123)))),
+  msg(3, num(1, 1), field(2, 2, one(header(10001, 22000, 71), 1)),
+    ...(creationConcrete === null ? [] : [field(3, 2, one(header(10001, 22000, creationConcrete), 1))]),
+    ...(creationOutput === null ? [] : [eventOutput(creationOutput)]), msg(8, num(1, 7), msg(100, num(1, 123)))),
   ...(witness ? [
     getNode(2, nativeKey),
     ...(ordinaryKey ? [msg(3, num(1, 3), field(2, 2, one(info[0], 1)), namePin(ordinaryKey), msg(4, num(4, 8)))] : []),
@@ -56,8 +61,10 @@ function gil(witness, {enabled = true, name, mount = true, duplicate = false, in
   return wrap(sample, Buffer.concat([
     replace(payload, 10, 2, Buffer.concat([msg(1, cell, ...(duplicate ? [cell] : [])), one(payload, 10)])),
     msg(4, msg(1, num(1, 1086324737), num(2, 1000000),
-      ...(mount ? [msg(7, num(1, 3), msg(13, msg(1, msg(1, num(1, 1), num(2, graphId), num(501, 20000)))))] : []),
+      ...(mount ? [msg(7, num(1, 3), mountLocator(graphId))] : []),
       ...(declarations.length ? [msg(8, num(1, 1), msg(11, ...declarations))] : []))),
+    ...(options.placedGraphId ? [msg(5, msg(1, num(1, 10000), msg(2, num(1, 1073743003)),
+      msg(6, num(1, 3), mountLocator(options.placedGraphId))))] : []),
     msg(46, msg(1, num(1, witness ? 200 : 100), num(2, witness ? 201 : 101)), msg(1, num(1, 20), num(2, 21))),
   ]));
 }
@@ -192,4 +199,40 @@ test('a native Get with the wrong key cannot hide by omitting its graph affiliat
   const result = await call();
   assert.equal(result.structuredContent.error?.code, 'NATIVE_SAVE_GRAPH_UNSUPPORTED');
   assert.equal(fs.existsSync(path.join(workspace, 'scenes')), false);
+});
+
+const creationReceiverWitness = {
+  integerListStructure: true, typedOrdinaryKey: 'OtherRows',
+  declaredVariables: [{name: 'OtherRows', type: 26}],
+};
+
+test('the ordinary player-variable exception refuses a graph mounted on another placed entity', async t => {
+  const options = {...creationReceiverWitness, placedGraphId: graphId};
+  const {call, workspace} = setup(t, gil(false, options), gil(true, options));
+  const result = await call();
+  assert.equal(result.structuredContent.error?.code, 'NATIVE_SAVE_GRAPH_UNSUPPORTED');
+  assert.equal(fs.existsSync(path.join(workspace, 'scenes')), false);
+  const unrelated = {...options, placedGraphId: graphId + 1};
+  const valid = await setup(t, gil(false, unrelated), gil(true, unrelated)).call();
+  assert.equal(valid.structuredContent.graphSha256, sha(graph(true, undefined, unrelated)));
+});
+
+test('the ordinary player-variable exception requires matching creation node identities', async t => {
+  for (const creationConcrete of [72, null]) {
+    const options = {...creationReceiverWitness, creationConcrete};
+    const {call, workspace} = setup(t, gil(false, options), gil(true, options));
+    const result = await call();
+    assert.equal(result.structuredContent.error?.code, 'NATIVE_SAVE_GRAPH_UNSUPPORTED');
+    assert.equal(fs.existsSync(path.join(workspace, 'scenes')), false);
+  }
+});
+
+test('the ordinary player-variable exception requires a typed creation event entity output', async t => {
+  for (const creationOutput of [2, null]) {
+    const options = {...creationReceiverWitness, creationOutput};
+    const {call, workspace} = setup(t, gil(false, options), gil(true, options));
+    const result = await call();
+    assert.equal(result.structuredContent.error?.code, 'NATIVE_SAVE_GRAPH_UNSUPPORTED');
+    assert.equal(fs.existsSync(path.join(workspace, 'scenes')), false);
+  }
 });
