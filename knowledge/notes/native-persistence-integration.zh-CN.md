@@ -53,6 +53,8 @@ node scripts/dev/mcp_cli.mjs call scene_inspect_achievements inspect-output.json
 | **待验证（必须经国服 7.2 官方编辑器 / 实机试玩取证，绝不以离线测试替代）** | ① `RunSave { data: int[100] } × outerLength = 5` 在国服 7.2 官方编辑器面板中的真实数据量读数（需验证 `<= 10000`，依赖官方 CN 7.2 donor + witness `.gil`）。<br>② 基于官方 CN 7.2 `RunSave { data: int[100] }` donor + witness `.gil` 生成正式可下载实验 `.gil`。<br>③ 国服 7.2 编辑器三会话无结算实时运行闭环（开启「下次试玩自动填充保存数据」：会话 1 满载 500 int 写入 + ACK + 中途退出 → 会话 2 逐元素比对一致 + `clear()` + ACK + 中途退出 → 会话 3 显式 `OK_EMPTY` 且与 `ERR_READ_FAILED` / 继承失败明确区分，并完成实机 DoD-4 错误请求不覆盖旧档验证）。<br>④ 单信号 `AddIntList` 传输 500 int 的实机运行期上限（确认单包可行或需最小分片传输）。<br>⑤ 异常断线 / 强杀持久性及正式发布线上持久性（明确不在本里程碑范围内，保持 `待验证`）。 |
 | **尚未实现** | ① 脱离官方 donor/witness 从零生成 `f10.f2` / `f7` 结构体节点定义与注册表项。<br>② 多槽模板与多成员复杂结构体的配置写入与玩家图编译。<br>③ 官方面板「数据量」通用计量公式。 |
 
+> **云端协议合成实验包备注（不改变上述三态分类）**：仓库已新增离线构建脚本 `scripts/build-native-save-experiment-gil.mjs` 及交付工作流 `.github/workflows/native-save-experiment-gil.yml`，基于官方基线 `tests/fixtures/editor-2026-11-18-terrain-sample.gil` 在云端按协议合成可下载实验包 `native-save-int-list-5x100-experiment.gil`（附 `manifest.json`、`SHA256SUMS`、`RUNBOOK.md` 并完成离线读回与 Actions 回读哈希核验）。该产物显式标注 `runtimeVerified: false`，其国服 7.2 官方编辑器导入、面板数据量读数与三会话无结算实机试玩闭环仍严格保持在 **待验证**。
+
 ## 按同一候选记录证据
 
 | 阶段 | 最少记录 |

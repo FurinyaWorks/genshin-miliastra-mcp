@@ -1,0 +1,123 @@
+name: Native Save Experiment GIL
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/native-save-int-list
+    paths:
+      - 'src/scene/native-save-*.mjs'
+      - 'src/scene/save-*.mjs'
+      - 'src/scene/signal-definitions.mjs'
+      - 'src/scene-save.mjs'
+      - 'src/core.mjs'
+      - 'src/client-check.mjs'
+      - 'scripts/build-native-save-experiment-gil.mjs'
+      - 'tests/native-save-*.test.mjs'
+      - 'tests/host/native-save-*.test.mjs'
+      - 'tests/fixtures/editor-2026-11-18-terrain-sample.gil'
+      - '.github/workflows/native-save-experiment-gil.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-and-deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-package-lock
+
+      - name: Build core and run native-save + signal tests
+        run: |
+          npm run build:core
+          node --test tests/native-save-*.test.mjs
+          node --test tests/host/native-save-*.test.mjs
+          npm run test:signal
+
+      - name: Build experimental CN 7.2 GIL and verify SHA256SUMS
+        id: build-gil
+        run: |
+          node scripts/build-native-save-experiment-gil.mjs --out build/native-save-experiment
+          (cd build/native-save-experiment && sha256sum --strict -c SHA256SUMS)
+          BUILT_SHA=$(node -p "JSON.parse(require('fs').readFileSync('build/native-save-experiment/manifest.json','utf8')).candidateSha256")
+          BYTE_LEN=$(node -p "JSON.parse(require('fs').readFileSync('build/native-save-experiment/manifest.json','utf8')).byteLength")
+          EXPECTED_CS=$(node -p "JSON.parse(require('fs').readFileSync('build/native-save-experiment/manifest.json','utf8')).expectedTestVector500Checksum")
+          echo "built_sha256=$BUILT_SHA" >> "$GITHUB_OUTPUT"
+          echo "byte_length=$BYTE_LEN" >> "$GITHUB_OUTPUT"
+          echo "expected_checksum=$EXPECTED_CS" >> "$GITHUB_OUTPUT"
+
+      - name: Upload raw experimental .gil artifact (unarchived)
+        id: upload-gil
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: build/native-save-experiment/native-save-int-list-5x100-experiment.gil
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build evidence bundle
+        id: upload-evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-save-experiment-evidence
+          path: |
+            build/native-save-experiment/manifest.json
+            build/native-save-experiment/SHA256SUMS
+            build/native-save-experiment/RUNBOOK.md
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Re-download uploaded .gil artifact for roundtrip verification
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.upload-gil.outputs.artifact-id }}
+          path: build/readback-gil
+          skip-decompress: true
+
+      - name: Verify downloaded .gil matches built SHA-256 and write step summary
+        env:
+          BUILT_SHA256: ${{ steps.build-gil.outputs.built_sha256 }}
+          BYTE_LENGTH: ${{ steps.build-gil.outputs.byte_length }}
+          EXPECTED_CHECKSUM: ${{ steps.build-gil.outputs.expected_checksum }}
+          ARTIFACT_ID: ${{ steps.upload-gil.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.upload-gil.outputs.artifact-url }}
+          EVIDENCE_URL: ${{ steps.upload-evidence.outputs.artifact-url }}
+        run: |
+          DOWNLOADED_FILE="build/readback-gil/native-save-int-list-5x100-experiment.gil"
+          if [ ! -f "$DOWNLOADED_FILE" ]; then
+            DOWNLOADED_FILE=$(find build/readback-gil -maxdepth 2 -type f | head -n 1)
+          fi
+          test -f "$DOWNLOADED_FILE"
+          DOWNLOADED_SHA256=$(sha256sum "$DOWNLOADED_FILE" | awk '{print $1}')
+          echo "Built SHA-256:      $BUILT_SHA256"
+          echo "Downloaded SHA-256: $DOWNLOADED_SHA256"
+          test "$DOWNLOADED_SHA256" = "$BUILT_SHA256"
+
+          {
+            echo "## CN 7.2 Native Save 5×100 \`int_list\` Experimental GIL"
+            echo ""
+            echo "- **Direct \`.gil\` download**: [native-save-int-list-5x100-experiment.gil](${ARTIFACT_URL}) (Artifact ID \`${ARTIFACT_ID}\`, unarchived raw \`.gil\`)"
+            echo "- **Evidence bundle**: [native-save-experiment-evidence](${EVIDENCE_URL}) (\`manifest.json\`, \`SHA256SUMS\`, \`RUNBOOK.md\`)"
+            echo "- **SHA-256 (verified roundtrip)**: \`${BUILT_SHA256}\`"
+            echo "- **Size**: \`${BYTE_LENGTH}\` bytes"
+            echo "- **500-int vector expected checksum**: \`${EXPECTED_CHECKSUM}\`"
+            echo "- **Runtime status**: \`runtimeVerified: false\` (awaiting CN 7.2 3-session acceptance)"
+            echo ""
+            echo "### 3-Session No-Settlement Acceptance Runbook"
+            echo ""
+            echo "1. Import \`native-save-int-list-5x100-experiment.gil\` into **CN 7.2 Editor**, enable **客户端脚本** log filter, and enter **Playtest**."
+            echo "2. **Session 1**: Wait 0.5s for automatic \`BOOT\` load -> expect \`OK_EMPTY len=0\`. Click **\`[1] Save 500\`** -> expect \`SAVE_ACK status=OK_DATA len=500 checksum=${EXPECTED_CHECKSUM} (PASS)\`. Click **\`[2] Load & Verify\`** -> expect \`mismatchCount=0 (PASS)\`. Click **\`[4] DoD-4\`** -> expect all error guards \`ERR_REJECTED\` and existing 500-int save preserved (\`DOD4 PASS\`)."
+            echo "3. **Session 2 (no settlement)**: Exit playtest without settlement and re-enter -> automatic \`BOOT\` load must report \`OK_DATA len=500 checksum=${EXPECTED_CHECKSUM} mismatchCount=0 (PASS)\`. Click **\`[3] Clear\`** -> expect \`CLEAR_ACK status=OK_EMPTY len=0\`."
+            echo "4. **Session 3 (no settlement)**: Exit and re-enter playtest -> automatic \`BOOT\` load must report \`OK_EMPTY len=0\` (distinct from \`ERR_READ_FAILED\`)."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -331,6 +331,8 @@ local CHECKSUM_BASE = ${CHECKSUM_BASE}
 local nextReqId = 0
 local pending = {}
 local handlersRegistered = false
+local boundScript = nil
+local unhandledSaveAckListener = nil
 
 local function isValidInt32(value)
   if type(value) ~= "number" then
@@ -389,99 +391,126 @@ local function allocateReqId()
   return nextReqId
 end
 
-local function ensureHandlers()
-  if handlersRegistered then
+local function handleSaveAck(_name, params)
+  if type(params) ~= "table" then
     return
   end
-  handlersRegistered = true
-
-  script:RegisterServerSignalHandler("NS_SAVE_ACK", function(_name, params)
-    if type(params) ~= "table" then
-      return
-    end
-    local reqId = params[1]
-    local status = params[2]
-    local len = params[3] or 0
-    local checksum = params[4] or 0
-    local entry = pending[reqId]
-    if entry == nil then
-      return
-    end
-    pending[reqId] = nil
-    if status ~= SaveBridge.STATUS.OK_DATA
-      and status ~= SaveBridge.STATUS.OK_EMPTY
-      and status ~= SaveBridge.STATUS.ERR_REJECTED
-      and status ~= SaveBridge.STATUS.ERR_READ_FAILED then
-      status = SaveBridge.STATUS.ERR_READ_FAILED
-    end
-    if entry.callback ~= nil then
-      entry.callback({
+  local reqId = params[1]
+  local status = params[2]
+  local len = params[3] or 0
+  local checksum = params[4] or 0
+  if status ~= SaveBridge.STATUS.OK_DATA
+    and status ~= SaveBridge.STATUS.OK_EMPTY
+    and status ~= SaveBridge.STATUS.ERR_REJECTED
+    and status ~= SaveBridge.STATUS.ERR_READ_FAILED then
+    status = SaveBridge.STATUS.ERR_READ_FAILED
+  end
+  local entry = pending[reqId]
+  if entry == nil then
+    if unhandledSaveAckListener ~= nil then
+      unhandledSaveAckListener({
         reqId = reqId,
         status = status,
         len = len,
         checksum = checksum,
       })
     end
-  end)
+    return
+  end
+  pending[reqId] = nil
+  if entry.callback ~= nil then
+    entry.callback({
+      reqId = reqId,
+      status = status,
+      len = len,
+      checksum = checksum,
+    })
+  end
+end
 
-  script:RegisterServerSignalHandler("NS_LOAD_ACK", function(_name, params)
-    if type(params) ~= "table" then
+local function handleLoadAck(_name, params)
+  if type(params) ~= "table" then
+    return
+  end
+  local reqId = params[1]
+  local status = params[2]
+  local declaredLen = params[3] or 0
+  local checksum = params[4] or 0
+  local data = params[5]
+  local entry = pending[reqId]
+  if entry == nil then
+    return
+  end
+  pending[reqId] = nil
+
+  if status == SaveBridge.STATUS.OK_EMPTY then
+    if declaredLen == 0 and (data == nil or (type(data) == "table" and next(data) == nil)) and checksum == 0 then
+      if entry.callback ~= nil then
+        entry.callback({
+          reqId = reqId,
+          status = SaveBridge.STATUS.OK_EMPTY,
+          len = 0,
+          checksum = 0,
+          data = {},
+        })
+      end
       return
     end
-    local reqId = params[1]
-    local status = params[2]
-    local declaredLen = params[3] or 0
-    local checksum = params[4] or 0
-    local data = params[5]
-    local entry = pending[reqId]
-    if entry == nil then
+    status = SaveBridge.STATUS.ERR_READ_FAILED
+  elseif status == SaveBridge.STATUS.OK_DATA then
+    local ok, clean = validateInt32List(data)
+    if ok and #clean == declaredLen and SaveBridge.computeSaveChecksum(clean) == checksum then
+      if entry.callback ~= nil then
+        entry.callback({
+          reqId = reqId,
+          status = SaveBridge.STATUS.OK_DATA,
+          len = declaredLen,
+          checksum = checksum,
+          data = clean,
+        })
+      end
       return
     end
-    pending[reqId] = nil
+    status = SaveBridge.STATUS.ERR_READ_FAILED
+  else
+    status = SaveBridge.STATUS.ERR_READ_FAILED
+  end
 
-    if status == SaveBridge.STATUS.OK_EMPTY then
-      if declaredLen == 0 and (data == nil or (type(data) == "table" and next(data) == nil)) and checksum == 0 then
-        if entry.callback ~= nil then
-          entry.callback({
-            reqId = reqId,
-            status = SaveBridge.STATUS.OK_EMPTY,
-            len = 0,
-            checksum = 0,
-            data = {},
-          })
-        end
-        return
-      end
-      status = SaveBridge.STATUS.ERR_READ_FAILED
-    elseif status == SaveBridge.STATUS.OK_DATA then
-      local ok, clean = validateInt32List(data)
-      if ok and #clean == declaredLen and SaveBridge.computeSaveChecksum(clean) == checksum then
-        if entry.callback ~= nil then
-          entry.callback({
-            reqId = reqId,
-            status = SaveBridge.STATUS.OK_DATA,
-            len = declaredLen,
-            checksum = checksum,
-            data = clean,
-          })
-        end
-        return
-      end
-      status = SaveBridge.STATUS.ERR_READ_FAILED
-    else
-      status = SaveBridge.STATUS.ERR_READ_FAILED
-    end
+  if entry.callback ~= nil then
+    entry.callback({
+      reqId = reqId,
+      status = SaveBridge.STATUS.ERR_READ_FAILED,
+      len = 0,
+      checksum = 0,
+      data = {},
+    })
+  end
+end
 
-    if entry.callback ~= nil then
-      entry.callback({
-        reqId = reqId,
-        status = SaveBridge.STATUS.ERR_READ_FAILED,
-        len = 0,
-        checksum = 0,
-        data = {},
-      })
-    end
-  end)
+local function ensureHandlers()
+  if handlersRegistered then
+    return
+  end
+  handlersRegistered = true
+  if boundScript ~= nil then
+    boundScript:RegisterServerSignalHandler("NS_SAVE_ACK", handleSaveAck)
+    boundScript:RegisterServerSignalHandler("NS_LOAD_ACK", handleLoadAck)
+  else
+    script:RegisterServerSignalHandler("NS_SAVE_ACK", handleSaveAck)
+    script:RegisterServerSignalHandler("NS_LOAD_ACK", handleLoadAck)
+  end
+end
+
+function SaveBridge.bind(hostScript)
+  if hostScript ~= nil and hostScript ~= boundScript then
+    boundScript = hostScript
+    handlersRegistered = false
+  end
+  ensureHandlers()
+end
+
+function SaveBridge.setUnhandledSaveAckListener(listener)
+  unhandledSaveAckListener = listener
 end
 
 function SaveBridge.save(data, callback)
