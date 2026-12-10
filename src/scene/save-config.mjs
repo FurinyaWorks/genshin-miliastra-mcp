@@ -19,9 +19,12 @@ const limitsGuides=[
   'https://act.mihoyo.com/ys/ugc/tutorial/detail/mh74ae9fsg8i',
   'https://act.mihoyo.com/ys/ugc/tutorial/detail/mhzcw29qjjma',
 ];
-const firstSlotChip=Buffer.from('1_chip_1');
+export const nativeSaveSlotKey='1_chip_1';
+const firstSlotChip=Buffer.from(nativeSaveSlotKey);
 const observedOuterLengths=[1,2];
 const observedMixedOuterLengths=[1,2,106,107];
+const maxOuterLength=200;
+const maxInnerLength=100;
 const name=z.string().min(1).refine(s=>s.trim()===s&&!s.includes('\0'),'Use a non-blank name without surrounding whitespace or NUL.');
 const id=z.number().int().min(1).max(0xffffffff);
 const int32=z.number().int().min(-0x80000000).max(0x7fffffff);
@@ -29,7 +32,7 @@ const uint32=z.number().int().min(0).max(0xffffffff);
 const float32=z.number().finite().refine(value=>Number.isFinite(Math.fround(value)),'Value must fit float32.');
 const defaults={GUID:uint32,整数:int32,布尔值:z.boolean(),浮点数:float32,字符串:z.string(),三维向量:z.tuple([float32,float32,float32]),
   阵营:uint32,配置ID:uint32,元件ID:uint32};
-const member=z.object({name,memberId:id.optional(),type:z.enum([...types.values()]),default:z.unknown().optional(),innerLength:z.number().int().safe().positive().optional()})
+const member=z.object({name,memberId:id.optional(),type:z.enum([...types.values()]),default:z.unknown().optional(),innerLength:z.number().int().min(1).max(maxInnerLength).optional()})
   .strict().superRefine((field,ctx)=>{
     const list=field.type.endsWith('列表'),valueSchema=defaults[list?field.type.slice(0,-2):field.type];
     if(field.default!==undefined&&!(list?z.array(valueSchema):valueSchema).safeParse(field.default).success)
@@ -42,7 +45,7 @@ function uniqueDeclaredIds(values,key){return unique(values.filter(value=>value[
 const structure=z.object({name,structId:id.optional(),internalId:id.optional(),fields:z.array(member).max(50)
   .refine(v=>unique(v,'name')&&uniqueDeclaredIds(v,'memberId'),'Duplicate member name or ID.').optional()}).strict();
 const template=z.object({name,templateId:id.optional(),enabled:z.boolean().optional(),
-  entries:z.array(z.object({structure:name,structId:id.optional(),outerLength:z.number().int().min(1).max(200)}).strict())
+  entries:z.array(z.object({structure:name,structId:id.optional(),outerLength:z.number().int().min(1).max(maxOuterLength)}).strict())
     .max(100).refine(v=>unique(v,'structure'),'Duplicate template structure.').optional()}).strict();
 const expected=z.object({structures:z.array(structure).max(999).refine(v=>unique(v,'name')&&uniqueDeclaredIds(v,'structId')&&uniqueDeclaredIds(v,'internalId'),
   'Duplicate structure name or ID.').optional(),template:template.nullable().optional()}).strict().refine(v=>v.structures!==undefined||v.template!==undefined,
@@ -53,7 +56,7 @@ export const applySaveConfigSchema=inspectSaveConfigSchema.extend({
   testCopyConfirmed:z.literal(true),
   mapping:z.object({sourceSha256:z.string().regex(/^[0-9a-f]{64}$/),levelIdentity:z.string().regex(/^[1-9]\d*$/)}).strict(),
   template:z.object({templateId:id,enabled:z.boolean().optional(),entry:z.object({structId:id,
-    outerLength:z.union(observedOuterLengths.map(length=>z.literal(length))).optional()}).strict().optional()})
+    outerLength:z.number().int().min(1).max(maxOuterLength).optional()}).strict().optional()})
     .strict().refine(value=>value.enabled!==undefined||value.entry!==undefined,'Give enabled or an entry.'),
   outputName:z.string().regex(/^[A-Za-z0-9_-]{1,60}$/).optional(),
 });
@@ -244,6 +247,15 @@ function linkableIntegerStructure(structure){
   return member.typeId===3&&member.defaultStatus==='observed'&&member.default===0;
 }
 
+function linkableIntListStructure(structure){
+  if(!registeredServerStructure(structure)||structure.fields.length!==1)return false;
+  const [member]=structure.fields;
+  return member.typeId===8&&member.defaultStatus==='observed'&&
+    member.encodedDefaultLength>=1&&member.encodedDefaultLength<=maxInnerLength&&
+    Array.isArray(member.default)&&member.default.length===member.encodedDefaultLength&&
+    member.default.every(value=>Number.isInteger(value)&&value>=-0x80000000&&value<=0x7fffffff);
+}
+
 function readableMixedStructure(structure){
   if(!registeredServerStructure(structure)||structure.fields.length!==3)return false;
   const [first,second,list]=structure.fields;
@@ -265,9 +277,11 @@ function readFirstSlot(slot,structures,readOnly,limitAudit=false){
   if(ref.length!==2||optional(ref,1,0)!==1n)return null;
   const structId=number(optional(ref,2,0)),structure=structures.get(structId);
   const integer=(limitAudit||observedOuterLengths.includes(outerLength))&&linkableIntegerStructure(structure);
+  const intList=(limitAudit||outerLength<=maxOuterLength)&&linkableIntListStructure(structure);
   const mixed=readOnly&&observedMixedOuterLengths.includes(outerLength)&&readableMixedStructure(structure);
-  if(!integer&&!mixed)return null;
-  return {outerLength,entries:[{structure:structure.name,structId,outerLength}]};
+  if(!integer&&!intList&&!mixed)return null;
+  return {outerLength,entries:[{structure:structure.name,structId,outerLength}],
+    ...(intList?{totalIntCapacity:outerLength*structure.fields[0].encodedDefaultLength}:{})};
 }
 
 // Template configuration and writes still require the captured single slot and one of the sampled lengths.
@@ -276,7 +290,8 @@ function readTemplateDetails(record,body,structures,readOnly){
     const enabled=observedTemplateFlag(record,body);
     if(enabled===null)return null;
     const slot=readFirstSlot(fields(optional(body,2,2)),structures,readOnly);
-    return slot?{enabled,entries:slot.entries}:null;
+    return slot?{enabled,slotKey:nativeSaveSlotKey,entries:slot.entries,
+      ...(slot.totalIntCapacity===undefined?{}:{totalIntCapacity:slot.totalIntCapacity})}:null;
   }catch{return null;}
 }
 
@@ -567,10 +582,19 @@ function planTemplateEdit(config,{templateId,enabled,entry}){
     fail('SAVE_CONFIG_BINDING_CHANGE_UNSUPPORTED','The existing slot must retain its native structure ID.',{templateId,structId:current.structId});
   }
   const structure=config.structures.find(row=>row.structId===entry.structId);
-  if(config.structureStatus!=='observed'||!linkableIntegerStructure(structure)){
-    fail('SAVE_CONFIG_STRUCTURE_UNSUPPORTED','The slot requires an existing registered structure with one integer member that defaults to zero.',{structId:entry.structId});
+  const isInteger=config.structureStatus==='observed'&&linkableIntegerStructure(structure);
+  const isIntList=config.structureStatus==='observed'&&linkableIntListStructure(structure);
+  if(!isInteger&&!isIntList){
+    fail('SAVE_CONFIG_STRUCTURE_UNSUPPORTED',
+      'The slot requires an existing registered structure with one integer member defaulting to zero or one integer-list member of length 1..100.',
+      {structId:entry.structId});
   }
-  return {...observed,enabled:enable,entries:[{structure:structure.name,structId:entry.structId,outerLength:entry.outerLength??current?.outerLength??1}]};
+  const outerLength=entry.outerLength??current?.outerLength??1;
+  if(isInteger&&!observedOuterLengths.includes(outerLength)){
+    fail('INVALID_SAVE_CONFIG','Single-integer native save structures only support outerLength 1 or 2.',{outerLength});
+  }
+  return {...observed,enabled:enable,entries:[{structure:structure.name,structId:entry.structId,outerLength}],
+    ...(isIntList?{totalIntCapacity:outerLength*structure.fields[0].encodedDefaultLength}:{})};
 }
 
 function updateTemplate(bytes,observed,desired){

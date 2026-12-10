@@ -15,10 +15,28 @@ function messages(bytes, id) {
   });
 }
 
-function normalizedSaveLibrary(level) {
+function boundMemberTypeId(level, structId) {
+  const records = messages(one(level, 10), 6).filter(record => {
+    const left = one(record, 1);
+    return one(left, 1, 0) === BigInt(structId) && one(left, 2, 0) === 2n;
+  });
+  check(records.length === 1, 'Expected one bound native structure record for cross-level normalization.');
+  const members = messages(one(records[0], 1), 3);
+  check(members.length === 1, 'Expected one member on the bound native structure.');
+  return one(members[0], 502, 0);
+}
+
+function normalizedSaveLibrary(level, structId) {
   const save = one(level, 31), record = one(save, 1), descriptor = one(record, 2);
   const slot = one(descriptor, 2), length = one(slot, 3, 0);
-  check(length === 1n || length === 2n, 'The cross-level slot length must be one of the two observed values.');
+  const memberTypeId = boundMemberTypeId(level, structId);
+  if (memberTypeId === 8n) {
+    check(length >= 1n && length <= 200n, 'The cross-level int_list slot length must be within 1..200.');
+  } else if (memberTypeId === 3n) {
+    check(length === 1n || length === 2n, 'The cross-level slot length must be one of the two observed values.');
+  } else {
+    check(false, 'Unsupported bound native structure member type.');
+  }
   return replace(save, 1, 2, replace(record, 2, 2, replace(descriptor, 2, 2, replace(slot, 3, 0, 1))));
 }
 
@@ -37,12 +55,13 @@ function registrationTabs(level, {templateId, structId}) {
 }
 
 export function verifyCrossLevelContext(target, witness, binding) {
-  check(normalizedSaveLibrary(target).equals(normalizedSaveLibrary(witness)), 'Native save bytes differ beyond the observed slot length.');
+  check(normalizedSaveLibrary(target, binding.structId).equals(normalizedSaveLibrary(witness, binding.structId)),
+    'Native save bytes differ beyond the observed slot length.');
   check(isDeepStrictEqual(registrationTabs(target, binding), registrationTabs(witness, binding)), 'Native registration tab bytes differ.');
 }
 
 export function crossLevelTemplates(templates) {
-  return templates.map(({entries, ...template}) => ({...template,
+  return templates.map(({entries, totalIntCapacity: _observedCapacity, ...template}) => ({...template,
     entries: entries?.map(({outerLength: _observedLength, ...entry}) => entry) ?? null}));
 }
 

@@ -18,11 +18,13 @@ const text = (id, value) => field(id, 2, Buffer.from(value));
 const header = (klass, kind, id) => msg(1, num(1, klass), num(2, 20000), num(3, kind), num(5, id));
 const info = [header(10001, 22000, 50), num(2, 175), num(3, 1), msg(100, num(1, structId))];
 const opaque = Buffer.from([0xff, 0xfe, 0xfd]);
+const slotPin = msg(4, msg(1, num(1, 3), num(2, 1)), msg(2, num(1, 3), num(2, 1)), num(4, 6),
+  msg(3, num(1, 5), msg(105, text(1, '1_chip_1'))));
 const graph = (witness, name = 'Player Graph') => Buffer.concat([
   header(10000, 21001, graphId), text(2, name),
   msg(3, num(1, 1), msg(8, num(1, 7), msg(100, num(1, 123)))),
   ...(witness ? [
-    msg(3, num(1, 2), field(2, 2, one(info[0], 1)), msg(4, num(4, 26), field(99, 2, opaque)), msg(10, ...info)),
+    msg(3, num(1, 2), field(2, 2, one(info[0], 1)), slotPin, msg(4, num(4, 26), field(99, 2, opaque)), msg(10, ...info)),
     msg(7, msg(1, ...info), msg(2, num(1, 23)), field(3, 2, opaque)),
   ] : []),
 ]);

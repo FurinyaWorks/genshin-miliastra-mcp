@@ -5,7 +5,7 @@ import {fail, inspectBytes, sha} from '../adapter.mjs';
 import {achievementGraphBindingsSchema, validateAchievementGraphBindingsSource, verifyAchievementGraphBindings} from './achievement-graph-bindings.mjs';
 import {crossLevelTemplates, verifyCrossLevelContext, verifyCrossLevelRoles, verifyEmittedWitnessReferences} from './native-save-cross-level.mjs';
 import {graphSlot, playerTemplateOf, readLevel, verifyNativeContext} from './native-save-graph.mjs';
-import {inspectSaveConfigBytes} from './save-config.mjs';
+import {inspectSaveConfigBytes, nativeSaveSlotKey} from './save-config.mjs';
 import {publishVerifiedSaveCopy} from './save-copy.mjs';
 import {container, field, fields, one, replace, wrap} from './wire.mjs';
 
@@ -56,6 +56,94 @@ function sourceFile(file, expected) {
   return bytes;
 }
 
+function parseSignalLibrary(payload) {
+  const parts = fields(one(payload, 10)).filter(entry => entry.id !== 1);
+  const registries = parts.filter(entry => entry.id === 5);
+  checked(registries.length <= 1, 'Expected at most one signal registry in f10.f5.');
+  const registeredSignals = new Map();
+  if (registries.length === 1) {
+    checked(registries[0].wire === 2, 'Expected a message signal registry in f10.f5.');
+    for (const entry of messages(registries[0].data, 3)) {
+      const name = readText(entry, 3);
+      checked(name.length > 0 && !registeredSignals.has(name), 'Invalid or duplicate registered signal name in f10.f5.');
+      const sendHead = one(entry, 1), listenHead = one(entry, 2);
+      const send = int(sendHead, 5), monitor = int(listenHead, 5);
+      checked(int(sendHead, 1) === 10001 && int(sendHead, 2) === 20000 && int(sendHead, 3) === 22001 &&
+        send > 0 && send <= 0xffffffff, 'Invalid signal send head in f10.f5.');
+      checked(int(listenHead, 1) === 10001 && int(listenHead, 2) === 20000 && int(listenHead, 3) === 22001 &&
+        monitor > 0 && monitor <= 0xffffffff, 'Invalid signal monitor head in f10.f5.');
+      let sendServer;
+      const clientHeads = messages(entry, 7);
+      if (clientHeads.length) {
+        checked(clientHeads.length === 1, 'Expected at most one client signal head in f10.f5.');
+        const clientHead = clientHeads[0];
+        sendServer = int(clientHead, 5);
+        checked(int(clientHead, 1) === 10001 && int(clientHead, 2) === 20002 && int(clientHead, 3) === 22001 &&
+          sendServer > 0 && sendServer <= 0xffffffff, 'Invalid signal client head in f10.f5.');
+      }
+      registeredSignals.set(name, {send, monitor, ...(sendServer !== undefined ? {sendServer} : {})});
+    }
+  }
+  const seenDefIds = new Set();
+  const signalDefsByNodeId = new Map();
+  const nonSignalParts = [];
+  for (const entry of parts) {
+    if (entry.id === 5) continue;
+    if (entry.id !== 2) {
+      nonSignalParts.push(entry.raw);
+      continue;
+    }
+    checked(entry.wire === 2, 'Expected a message composite definition in f10.f2.');
+    const def = one(entry.data, 1);
+    const head = one(one(def, 4), 1);
+    const nodeId = int(head, 5);
+    checked(nodeId > 0 && nodeId <= 0xffffffff && !seenDefIds.has(nodeId),
+      'Duplicate or invalid composite definition ID in f10.f2.');
+    seenDefIds.add(nodeId);
+    const linksList = fields(def).filter(part => part.id === 107 && part.wire === 2);
+    let signalMeta = null;
+    if (linksList.length === 1) {
+      const links = linksList[0].data;
+      const linkCode = optionalInt(links, 1);
+      const linkTags = fields(links).filter(part => part.wire === 2).map(part => part.id);
+      if (linkTags.length === 1) {
+        const tag = linkTags[0], headClass = optionalInt(head, 1), headType = optionalInt(head, 2), headKind = optionalInt(head, 3);
+        if (headClass === 10001 && headKind === 22001) {
+          if (linkCode === 1001 && tag === 101 && (headType === 20000 || headType === 20002)) {
+            signalMeta = {name: readText(one(links, 101), 1), role: headType === 20000 ? 'send' : 'sendServer'};
+          } else if (linkCode === 1002 && tag === 102 && headType === 20000) {
+            signalMeta = {name: readText(one(links, 102), 1), role: 'monitor'};
+          } else if (linkCode === 1006 && tag === 108 && headType === 20000) {
+            const linkBody = one(links, 108);
+            signalMeta = {
+              name: readText(linkBody, 1),
+              role: 'clientScript',
+              sendRef: int(one(linkBody, 2), 5),
+              monitorRef: int(one(linkBody, 4), 5),
+            };
+          }
+        }
+      }
+    }
+    if (signalMeta) {
+      const reg = registeredSignals.get(signalMeta.name);
+      checked(reg !== undefined, `Signal definition "${signalMeta.name}" is not registered in f10.f5.`);
+      if (signalMeta.role === 'send') checked(reg.send === nodeId, 'Signal send definition ID disagrees with f10.f5.');
+      else if (signalMeta.role === 'monitor') checked(reg.monitor === nodeId, 'Signal monitor definition ID disagrees with f10.f5.');
+      else if (signalMeta.role === 'sendServer') {
+        checked(reg.sendServer === undefined || reg.sendServer === nodeId, 'Signal client definition ID disagrees with f10.f5.');
+      } else if (signalMeta.role === 'clientScript') {
+        checked(signalMeta.sendRef === reg.send && signalMeta.monitorRef === reg.monitor,
+          'Client-script signal definition links disagree with f10.f5.');
+      }
+      signalDefsByNodeId.set(nodeId, {name: signalMeta.name, role: signalMeta.role});
+    } else {
+      nonSignalParts.push(entry.raw);
+    }
+  }
+  return {registeredSignals, signalDefsByNodeId, nonSignalParts};
+}
+
 function targetContext(args, targetBytes, witnessBytes) {
   const target = readLevel(targetBytes), witness = readLevel(witnessBytes);
   const crossLevel = args.witnessLevelIdentity !== undefined;
@@ -66,11 +154,17 @@ function targetContext(args, targetBytes, witnessBytes) {
   checked(fields(targetSlot.bytes).every(entry => entry.id === 1 || entry.id === 2), 'The player graph slot is not empty.');
   const targetOwner = playerTemplateOf(target.payload, args.graphId);
   same(playerTemplateOf(witness.payload, args.witnessGraphId), targetOwner, 'Player template identity differs.');
-  const definitions = payload => fields(one(payload, 10)).filter(entry => entry.id !== 1).map(entry => entry.raw);
-  same(definitions(target.payload), definitions(witness.payload), 'Native graph library definitions differ.');
+  const targetSignals = parseSignalLibrary(target.payload), witnessSignals = parseSignalLibrary(witness.payload);
+  same(targetSignals.nonSignalParts, witnessSignals.nonSignalParts, 'Native graph library definitions differ.');
+  for (const [name, reg] of witnessSignals.registeredSignals) {
+    same(targetSignals.registeredSignals.get(name), reg, 'Witness signal registry differs from target.');
+  }
+  for (const [nodeId, def] of witnessSignals.signalDefsByNodeId) {
+    same(targetSignals.signalDefsByNodeId.get(nodeId), def, 'Witness signal definitions differ from target.');
+  }
   if (crossLevel) verifyCrossLevelContext(target.payload, witness.payload, args.binding);
   else same(one(target.payload, 31), one(witness.payload, 31), 'Native save domain differs.');
-  return {targetSlot, witnessSlot, target, witness, targetOwner, crossLevel};
+  return {targetSlot, witnessSlot, target, witness, targetOwner, crossLevel, targetSignals};
 }
 
 function nativeBinding(args, context, targetBytes, witnessBytes) {
@@ -83,12 +177,17 @@ function nativeBinding(args, context, targetBytes, witnessBytes) {
     verifyCrossLevelRoles(a.structures);
   } else same(a.templates, b.templates, 'Template registration or slot binding differs.');
   same(a.structures, b.structures, 'Native structure registration differs.');
-  const anchor = verifyNativeContext({bytes: targetBytes, ...context.target}, context.witnessSlot.bytes, args.mapPath, args.graphId);
+  const anchor = verifyNativeContext({bytes: targetBytes, ...context.target}, context.witnessSlot.bytes,
+    args.mapPath, args.graphId, {allowLegacySlotAlias: true});
   same([anchor.templateId, anchor.structId], [binding.templateId, binding.structId], 'Binding does not match the enabled registered slot.');
   const structure = a.structures.find(item => item.structId === binding.structId);
-  same(structure.fields.map(member => [member.name, member.typeId]), [[binding.member, 3]], 'Expected one integer member with the declared name.');
+  checked(structure.fields.length === 1 && structure.fields[0].name === binding.member &&
+    [3, 8].includes(structure.fields[0].typeId), 'Expected one integer or integer-list member with the declared name.');
+  const memberTypeId = structure.fields[0].typeId;
+  const outerLength = a.templates[0].entries[0].outerLength;
+  const slotKey = a.templates[0].slotKey ?? nativeSaveSlotKey;
   const roles = structure.nodeReferencesByGraphType[20000];
-  return {anchor, structure, roles, library: one(context.target.payload, 10)};
+  return {anchor, structure, roles, library: one(context.target.payload, 10), memberTypeId, outerLength, slotKey};
 }
 
 function pins(node) {
@@ -146,7 +245,7 @@ function affiliationSchema(bytes, nodeFamily, structId) {
 }
 
 function witnessProfile(graph, binding, member) {
-  const {structure, roles, library} = binding, structId = structure.structId;
+  const {structure, roles, library, memberTypeId, slotKey} = binding, structId = structure.structId;
   const roleIds = [roles.assemble[0], roles.split[0]];
   const profiles = new Map([[50, [175, 23]], [142, [10, 79]], [128, [10, 73]], [169, [10, 47]], [22, [175, 27]]]);
   const known = new Map();
@@ -175,19 +274,32 @@ function witnessProfile(graph, binding, member) {
     [128, '4:0', 25, 10], [169, '3:1', 25, 10], [169, '4:0', 26, 10], [22, '3:2', 26, 22]]) {
     typedPin(pins(known.get(nodeFamily)).get(pin), type, index, structId);
   }
+  const acceptedAliases = new Set([slotKey, structure.name]);
   for (const nodeFamily of [50, 22]) {
     const namePin = pins(known.get(nodeFamily)).get('3:1');
-    same(readText(one(one(namePin, 3), 105), 1), structure.name, 'Witness variable alias differs from the bound structure name.');
+    checked(acceptedAliases.has(readText(one(one(namePin, 3), 105), 1)),
+      'Witness variable alias differs from the confirmed slot key or legacy bound structure name.');
     checked(!messages(namePin, 5).length && int(namePin, 4) === 6, 'Witness variable alias must be a fixed string.');
   }
   same(int(pins(known.get(128)).get('3:1'), 4), 3, 'Witness index has the wrong scalar type.');
   same(optionalInt(one(one(pins(known.get(128)).get('3:1'), 3), 102), 1), 0, 'Witness index is not zero.');
-  const listInputs = [...pins(known.get(169))].filter(([pin]) => pin.startsWith('3:'));
+  const listPins = pins(known.get(169));
+  const listCountPin = listPins.get('3:0');
+  if (listCountPin !== undefined) {
+    checked(int(listCountPin, 4) === 3 && !messages(listCountPin, 5).length,
+      'Witness list count pin must be an unconnected integer literal.');
+    const countValue = one(listCountPin, 3);
+    same(int(countValue, 1), 2, 'Witness list count pin must be a signed integer scalar.');
+    same(optionalInt(one(countValue, 102), 1), 1, 'Witness list count pin must match the single populated row.');
+  }
+  const listInputs = [...listPins].filter(([pin]) => pin.startsWith('3:') && pin !== '3:0');
   checked(listInputs.length === 100 && listInputs.every(([key], index) => key === `3:${index + 1}`), 'Unexpected list assembly input slots.');
   for (const [, pin] of listInputs) typedPin(pin, 25, 10, structId);
   same(listInputs.filter(([, pin]) => messages(pin, 5).length).map(([pin]) => pin), ['3:1'], 'Witness list has multiple populated rows.');
   same([...pins(known.get(22)).keys()].filter(key => key.startsWith('3:')).sort(), ['3:0', '3:1', '3:2'],
     'Unexpected native Set input pins.');
+  const expectedClass = memberTypeId === 8 ? 10002 : 2;
+  const expectedValueTag = memberTypeId === 8 ? 109 : 102;
   for (const [nodeFamily, direction, kind] of [[roleIds[0], 102, 3], [roleIds[1], 103, 4]]) {
     const node = known.get(nodeFamily);
     matchHeader(one(node, 2), nodeFamily, 22001);
@@ -198,10 +310,11 @@ function witnessProfile(graph, binding, member) {
     checked(definitions.length === 1, 'Expected exactly one server structure definition.');
     const scalar = one(definitions[0], direction), index = one(scalar, 3), type = one(scalar, 4);
     same([readText(scalar, 1), int(index, 1), optionalInt(index, 2), int(type, 1), int(type, 3), int(type, 4)],
-      [member, kind, 0, 2, 3, 3], 'Structure member has an unverified pin declaration.');
+      [member, kind, 0, expectedClass, memberTypeId, memberTypeId], 'Structure member has an unverified pin declaration.');
   }
   const assemblyValue = pins(known.get(roleIds[0])).get('3:0'), scalar = one(assemblyValue, 3);
-  same([int(assemblyValue, 4), int(scalar, 1), messages(scalar, 102).length], [3, 2, 1], 'Assembly witness needs a scalar input.');
+  same([int(assemblyValue, 4), int(scalar, 1), messages(scalar, expectedValueTag).length],
+    [memberTypeId, expectedClass, 1], 'Assembly witness needs a matching member input.');
   same(int(pins(known.get(roleIds[1])).get('3:0'), 4), 25, 'Split witness needs a structure input.');
   return {known, affiliations: [...affiliations.values()], roleIds};
 }
@@ -235,7 +348,28 @@ function verifyCrossLevelWiring(graph, {known, roleIds}) {
 }
 
 const dependency = arg => arg?.type === 'conn' ? arg.value.node_id : null;
-function stockEdges(raw, irNode, stock) {
+const isListLiteralArg = arg => typeof arg?.type === 'string' && arg.type.endsWith('_list') && Array.isArray(arg.value);
+const isIntIntListDictArg = arg => arg?.type === 'conn' && arg.value.type === 'dict' &&
+  arg.value.dict?.k === 'int' && arg.value.dict?.v === 'int_list';
+
+function readGiaInt32Literal(pin) {
+  checked(pin && int(pin, 4) === 3 && !messages(pin, 5).length, 'Expected an unconnected integer literal pin.');
+  const outer = one(pin, 3);
+  const scalar = fields(outer).some(entry => entry.id === 110) ? one(one(outer, 110), 2) : outer;
+  checked(int(scalar, 1) === 2, 'Expected a signed integer scalar pin.');
+  const box = one(scalar, 102);
+  const raw = fields(box).find(entry => entry.id === 1 && entry.wire === 0)?.value ?? 0n;
+  return Number(BigInt.asIntN(32, raw));
+}
+
+function readGiaStringLiteral(pin) {
+  checked(pin && int(pin, 4) === 6 && !messages(pin, 5).length, 'Expected an unconnected string literal pin.');
+  let value = one(pin, 3);
+  while (fields(value).some(entry => entry.id === 110)) value = one(one(value, 110), 2);
+  return readText(one(value, 105), 1);
+}
+
+function stockEdges(raw, irNode, stock, synthLists) {
   const flow = [], data = [];
   for (const [key, pin] of pins(raw)) {
     const [kind, index] = key.split(':').map(Number);
@@ -250,11 +384,16 @@ function stockEdges(raw, irNode, stock) {
   const expectedFlow = (irNode.next ?? []).map(edge => typeof edge === 'number' ? [edge, 0, 0] :
     [edge.node_id, edge.source_index ?? 0, edge.target_index ?? 0]);
   const expectedData = (irNode.args ?? []).filter(arg => arg.type === 'conn').map(arg => [dependency(arg), arg.value.index]);
+  const listLiteralCount = (irNode.args ?? []).filter(isListLiteralArg).length;
+  const synthData = data.filter(([target, outIdx]) => synthLists.has(target) && outIdx === 0);
+  const regularData = data.filter(([target, outIdx]) => !(synthLists.has(target) && outIdx === 0));
+  checked(synthData.length <= listLiteralCount, 'Stock GIA data edges reference unexpected synthesized list nodes.');
+  for (const [target] of synthData) synthLists.set(target, (synthLists.get(target) ?? 0) + 1);
   same(flow.sort(), expectedFlow.sort(), 'Stock GIA execution edges differ from compiled IR.');
-  same(data.sort(), expectedData.sort(), 'Stock GIA data edges differ from compiled IR.');
+  same(regularData.sort(), expectedData.sort(), 'Stock GIA data edges differ from compiled IR.');
 }
 
-function stockProgram(gia, irBytes, slot, graphId) {
+function stockProgram(gia, irBytes, slot, graphId, {memberTypeId, outerLength}, targetSignals) {
   const root = container(gia);
   checked(gia.readUInt32BE(12) === 3 && !messages(root, 2).length, 'Expected a standalone compiled graph GIA.');
   const graph = [1, 13, 1, 1].reduce((body, tag) => one(body, tag), root);
@@ -266,75 +405,234 @@ function stockProgram(gia, irBytes, slot, graphId) {
   const [ir] = documents, stock = nodes(graph);
   checked(ir.ir_version === 1 && ir.ir_type === 'node_graph' && ir.graph.type === 'server' && ir.graph.sub_type === 'entity' &&
     ir.graph.mode === 'beyond' && ir.graph.id === graphId && ir.graph.name === utf8.decode(slot.name), 'Compiled IR identity differs.');
-  checked(ir.nodes.length === stock.size && stock.size <= 2998, 'Compiled node counts disagree or exceed the supported limit.');
+  checked(stock.size <= 2998, 'Compiled node count exceeds the supported limit.');
   const byId = new Map(ir.nodes.map(node => [node.id, node]));
-  checked(byId.size === stock.size, 'Repeated compiled IR node ID.');
+  checked(byId.size === ir.nodes.length && stock.size >= byId.size, 'Compiled node counts disagree or contain repeated IR node IDs.');
+  const synthLists = new Map();
   for (const [index, raw] of stock) {
-    const irNode = byId.get(index), nodeFamily = family(raw);
-    checked(irNode && typeof irNode.type === 'string' && !/signal|structure|composite/i.test(irNode.type) &&
-      nodeFamily > 0 && nodeFamily < 200000 && int(one(raw, 2), 3) === 22000 && !messages(raw, 10).length,
-    'Stock code includes unsupported node metadata.');
+    if (byId.has(index)) continue;
+    const nodeFamily = family(raw);
+    checked(nodeFamily === 169 && int(one(raw, 2), 3) === 22000 && !messages(raw, 10).length,
+      'Stock graph contains an unexpected non-IR node.');
     const concrete = int(one(raw, 3), 5);
     checked(concrete > 0 && concrete < 200000, 'Stock graph includes an unresolved concrete node ID.');
     matchHeader(one(raw, 2), nodeFamily, 22000);
     matchHeader(one(raw, 3), concrete, 22000);
-    stockEdges(raw, irNode, stock);
+    checked([...pins(raw).values()].every(pin => messages(pin, 5).length === 0),
+      'Synthesized list-literal node must not carry incoming or outgoing pin edges.');
+    synthLists.set(index, 0);
   }
-  const select = (type, marker, familyId) => {
-    const matches = ir.nodes.filter(node => node.type === type && node.args?.[1]?.type === 'str' && node.args[1].value === marker);
-    checked(matches.length === 1 && family(stock.get(matches[0].id)) === familyId, 'Expected one marked Get and one marked Set.');
-    return matches[0];
-  };
-  const get = select('get_custom_variable', nativeSaveBuildMarkers.read, 50);
-  const set = select('set_custom_variable', nativeSaveBuildMarkers.write, 22);
-  const list = byId.get(dependency(set.args[2]));
-  checked(list?.type === 'assembly_list' && family(stock.get(list.id)) === 169 && list.args.length === 1, 'Expected one integer row expression.');
-  same(set.args[3], {type: 'bool', value: false}, 'Trigger-event Set is unsupported.');
-  const token = list.args[0];
-  checked(token.type === 'int' || (token.type === 'conn' && token.value.type === 'int'), 'The write expression must produce a signed integer.');
+  for (const [index, irNode] of byId) {
+    const raw = stock.get(index);
+    checked(raw !== undefined, 'Compiled IR node is missing from the GIA graph.');
+    checked(typeof irNode.type === 'string' && !/structure|composite/i.test(irNode.type),
+      'Stock code includes unsupported node metadata.');
+    const nodeFamily = family(raw);
+    const isSignal = irNode.type === 'send_signal' || irNode.type === 'monitor_signal';
+    if (isSignal) {
+      checked(!messages(raw, 10).length, 'Signal node must not carry native struct affiliation metadata.');
+      const genericHead = one(raw, 2), concreteHead = one(raw, 3);
+      const concrete = int(concreteHead, 5);
+      checked(nodeFamily !== 300000 && nodeFamily !== 300001 && concrete !== 300000 && concrete !== 300001 &&
+        nodeFamily === concrete, 'Signal node retains an unpatched or mismatched placeholder ID.');
+      matchHeader(genericHead, nodeFamily, 22001);
+      matchHeader(concreteHead, concrete, 22001);
+      const def = targetSignals.signalDefsByNodeId.get(nodeFamily);
+      checked(def !== undefined && targetSignals.registeredSignals.has(def.name),
+        'Signal node references an unknown or unregistered signal definition ID.');
+      if (irNode.type === 'monitor_signal') {
+        checked(def.role === 'monitor', 'monitor_signal node does not reference a monitor signal definition.');
+      } else {
+        checked(def.role === 'send' || def.role === 'clientScript',
+          'send_signal node does not reference a send or clientScript signal definition.');
+      }
+      const namePins = [...pins(raw)].filter(([key]) => key.startsWith('5:')).map(([, pin]) => pin);
+      checked(namePins.length === 1, 'Signal node must carry one signal-name pin.');
+      const pinName = readGiaStringLiteral(namePins[0]);
+      checked(pinName === def.name, 'Signal node name pin disagrees with its registered signal definition.');
+      const expectedIrName = def.role === 'clientScript' ? `client:${def.name}` : def.name;
+      checked(irNode.args?.[0]?.type === 'str' && irNode.args[0].value === expectedIrName,
+        'Compiled IR signal name disagrees with the patched GIA signal definition.');
+    } else {
+      checked(!/signal/i.test(irNode.type) &&
+        nodeFamily > 0 && nodeFamily < 200000 && int(one(raw, 2), 3) === 22000 && !messages(raw, 10).length,
+      'Stock code includes unsupported node metadata.');
+      const concrete = int(one(raw, 3), 5);
+      checked(concrete > 0 && concrete < 200000, 'Stock graph includes an unresolved concrete node ID.');
+      matchHeader(one(raw, 2), nodeFamily, 22000);
+      matchHeader(one(raw, 3), concrete, 22000);
+    }
+    stockEdges(raw, irNode, stock, synthLists);
+  }
+  checked([...synthLists.values()].every(count => count > 0), 'Stock graph contains an unreferenced synthesized list node.');
   const consumers = source => ir.nodes.filter(node => node.args?.some(arg => dependency(arg) === source));
-  checked(consumers(list.id).length === 1 && consumers(list.id)[0] === set, 'The write placeholder has an unrelated consumer.');
-  const readers = consumers(get.id);
-  same(readers.map(reader => reader.type).sort(), ['get_corresponding_value_from_list', 'get_list_length'], 'Unexpected native list consumers.');
-  const length = readers.find(reader => reader.type === 'get_list_length'), at = readers.find(reader => reader.type === 'get_corresponding_value_from_list');
-  checked(family(stock.get(length.id)) === 142 && family(stock.get(at.id)) === 128 &&
-    [length, at].every(node => dependency(node.args[0]) === get.id && node.args[0].value.type === 'int_list'), 'Expected typed length and index nodes.');
-  same(at.args[1], {type: 'int', value: 0}, 'Only index zero is supported.');
-  return {graph, stock, ir, get, set, length, at, list, token};
-}
+  const markedGets = ir.nodes.filter(node => node.type === 'get_custom_variable' &&
+    node.args?.[1]?.type === 'str' && node.args[1].value === nativeSaveBuildMarkers.read);
+  const markedSets = ir.nodes.filter(node => node.type === 'set_custom_variable' &&
+    node.args?.[1]?.type === 'str' && node.args[1].value === nativeSaveBuildMarkers.write);
+  checked(markedGets.every(node => family(stock.get(node.id)) === 50) &&
+    markedSets.every(node => family(stock.get(node.id)) === 22), 'Marked Get/Set nodes have unexpected GIA families.');
 
-function verifyIndexGuard({ir, stock, length, at}) {
-  const conditions = ir.nodes.filter(node => node.type === 'greater_than' && dependency(node.args[0]) === length.id &&
-    isDeepStrictEqual(node.args[1], {type: 'int', value: 0}));
-  const branches = conditions.length === 1 ? ir.nodes.filter(node => node.type === 'double_branch' && dependency(node.args[0]) === conditions[0].id) : [];
-  checked(branches.length === 1, 'Expected one row-count-greater-than-zero branch.');
-  const comparison = stock.get(conditions[0].id), branch = stock.get(branches[0].id);
-  const limit = pins(comparison).get('3:1'), scalar = one(one(one(limit, 3), 110), 2);
-  checked(family(comparison) === 232 && family(branch) === 2 && int(limit, 4) === 3 && !messages(limit, 5).length &&
-    int(scalar, 1) === 2 && optionalInt(one(scalar, 102), 1) === 0 &&
-    int(one(pins(comparison).get('3:0'), 5), 1) === length.id &&
-    int(one(pins(branch).get('3:0'), 5), 1) === conditions[0].id, 'The encoded row count guard differs from its typed IR.');
-  const dependent = new Set([at.id]), byId = new Map(ir.nodes.map(node => [node.id, node]));
-  for (let size = 0; size !== dependent.size;) {
-    size = dependent.size;
-    for (const node of ir.nodes) if (node.args?.some(arg => dependent.has(dependency(arg)))) dependent.add(node.id);
+  if (memberTypeId === 3) {
+    checked(markedGets.length === 1 && markedSets.length === 1, 'Expected one marked Get and one marked Set.');
+    const [get] = markedGets, [set] = markedSets;
+    const list = byId.get(dependency(set.args[2]));
+    checked(list?.type === 'assembly_list' && family(stock.get(list.id)) === 169 && list.args.length === 1, 'Expected one integer row expression.');
+    same(set.args[3], {type: 'bool', value: false}, 'Trigger-event Set is unsupported.');
+    const token = list.args[0];
+    checked(token.type === 'int' || (token.type === 'conn' && token.value.type === 'int'), 'The write expression must produce a signed integer.');
+    checked(consumers(list.id).length === 1 && consumers(list.id)[0] === set, 'The write placeholder has an unrelated consumer.');
+    const readers = consumers(get.id);
+    same(readers.map(reader => reader.type).sort(), ['get_corresponding_value_from_list', 'get_list_length'], 'Unexpected native list consumers.');
+    const length = readers.find(reader => reader.type === 'get_list_length'), at = readers.find(reader => reader.type === 'get_corresponding_value_from_list');
+    checked(family(stock.get(length.id)) === 142 && family(stock.get(at.id)) === 128 &&
+      [length, at].every(node => dependency(node.args[0]) === get.id && node.args[0].value.type === 'int_list'), 'Expected typed length and index nodes.');
+    same(at.args[1], {type: 'int', value: 0}, 'Only index zero is supported.');
+    return {
+      mode: 'int', graph, stock, ir, gets: [get],
+      lengths: [{node: length, getId: get.id, argType: 'int_list'}],
+      ats: [{node: at, getId: get.id, rowIndex: 0, argType: 'int_list'}],
+      writes: [{kind: 'single-int', set, list, token}],
+    };
   }
-  function reachesConsumer(skipTrue) {
-    const pending = ir.nodes.filter(node => node.type.startsWith('when_')).map(node => node.id), visited = new Set();
-    while (pending.length) {
-      const current = pending.pop();
-      if (visited.has(current)) continue;
-      visited.add(current);
-      if (dependent.has(current)) return true;
-      for (const edge of byId.get(current).next ?? []) {
-        const target = typeof edge === 'number' ? edge : edge.node_id;
-        checked(byId.has(target), 'Dangling IR flow edge.');
-        if (!(skipTrue && current === branches[0].id && (edge.source_index ?? 0) === 0)) pending.push(target);
+
+  checked(markedGets.length >= 1 && markedSets.length >= 1, 'Expected at least one marked Get and one marked Set for int_list save.');
+  const lengths = [], ats = [];
+  for (const get of markedGets) {
+    const readers = consumers(get.id);
+    checked(readers.length > 0, 'Marked native save read has no consumers.');
+    for (const reader of readers) {
+      if (reader.type === 'query_dictionary_s_length') {
+        checked(family(stock.get(reader.id)) === 1648 && isIntIntListDictArg(reader.args?.[0]) &&
+          dependency(reader.args[0]) === get.id && reader.args[0].value.index === 0,
+        'Expected typed query_dictionary_s_length consumer on native int_list read.');
+        lengths.push({node: reader, getId: get.id, argType: 'dict'});
+      } else if (reader.type === 'query_dictionary_value_by_key') {
+        checked(family(stock.get(reader.id)) === 1158 && isIntIntListDictArg(reader.args?.[0]) &&
+          dependency(reader.args[0]) === get.id && reader.args[0].value.index === 0,
+        'Expected typed query_dictionary_value_by_key consumer on native int_list read.');
+        const keyArg = reader.args?.[1];
+        checked(keyArg?.type === 'int' && Number.isInteger(keyArg.value) && keyArg.value >= 0 && keyArg.value < outerLength,
+          `Native int_list read row index must be a literal integer in 0..${outerLength - 1}.`);
+        const giaRowIndex = readGiaInt32Literal(pins(stock.get(reader.id)).get('3:1'));
+        same(giaRowIndex, keyArg.value, 'Compiled row index literal differs from IR.');
+        ats.push({node: reader, getId: get.id, rowIndex: keyArg.value, argType: 'dict'});
+      } else {
+        throw new Error(`Unexpected native int_list read consumer: ${reader.type}.`);
       }
     }
-    return false;
   }
-  checked(reachesConsumer(false) && !reachesConsumer(true), 'A row consumer bypasses the nonempty guard.');
+
+  const mutatedLocals = new Set(ir.nodes.filter(node => node.type === 'set_local_variable' && node.args?.[0]?.type === 'conn')
+    .map(node => dependency(node.args[0])));
+  const isEmptyListWriteArg = (arg, set) => {
+    if (arg?.type === 'int_list' && Array.isArray(arg.value) && arg.value.length === 0) return true;
+    if (arg?.type !== 'conn' || arg.value.type !== 'int_list') return false;
+    const src = byId.get(dependency(arg));
+    if (!src) return false;
+    const srcConsumers = consumers(src.id);
+    if (srcConsumers.length !== 1 || srcConsumers[0] !== set) return false;
+    if (src.type === 'get_local_variable' && arg.value.index === 1 && !mutatedLocals.has(src.id) &&
+        src.args?.length === 1 && src.args[0]?.type === 'int_list' && Array.isArray(src.args[0].value) && src.args[0].value.length === 0) {
+      return true;
+    }
+    return src.type === 'assembly_list' && arg.value.index === 0 && (src.args?.length ?? 0) === 0;
+  };
+
+  const writes = [];
+  for (const set of markedSets) {
+    same(set.args?.[3], {type: 'bool', value: false}, 'Trigger-event Set is unsupported.');
+    const valueArg = set.args?.[2];
+    if (isEmptyListWriteArg(valueArg, set)) {
+      writes.push({kind: 'clear', set});
+      continue;
+    }
+    checked(isIntIntListDictArg(valueArg) && valueArg.value.index === 0,
+      'Native int_list write expects a dict<int, int_list> assembly_dictionary or an empty int_list clear.');
+    const dict = byId.get(dependency(valueArg));
+    checked(dict?.type === 'assembly_dictionary' && family(stock.get(dict.id)) === 1788,
+      'Native int_list write value must come from assembly_dictionary.');
+    checked(consumers(dict.id).length === 1 && consumers(dict.id)[0] === set,
+      'The write dictionary placeholder has an unrelated consumer.');
+    const args = dict.args ?? [];
+    checked(args.length >= 2 && args.length % 2 === 0, 'Write dictionary must provide key/value pairs.');
+    const writeCount = args.length / 2;
+    checked(writeCount >= 1 && writeCount <= outerLength && writeCount <= 100,
+      `Write row count ${writeCount} exceeds allowed outerLength ${outerLength}.`);
+    const dictPins = pins(stock.get(dict.id));
+    const rowsByKey = new Map();
+    for (let i = 0; i < writeCount; i++) {
+      const keyArg = args[2 * i], valArg = args[2 * i + 1];
+      checked(keyArg?.type === 'int' && Number.isInteger(keyArg.value) && keyArg.value >= 0 && keyArg.value < writeCount &&
+        !rowsByKey.has(keyArg.value), 'Write dictionary keys must be contiguous integers 0..N-1.');
+      const giaKey = readGiaInt32Literal(dictPins.get(`3:${2 * i + 1}`));
+      same(giaKey, keyArg.value, 'Compiled write dictionary key differs from IR.');
+      checked(valArg?.type === 'conn' && valArg.value.type === 'int_list' && stock.has(dependency(valArg)),
+        'Each write dictionary value must be an int_list expression.');
+      rowsByKey.set(keyArg.value, {key: keyArg.value, valArg, valPinKey: `3:${2 * i + 2}`});
+    }
+    const rows = Array.from({length: writeCount}, (_, i) => rowsByKey.get(i));
+    writes.push({kind: 'rows', set, dict, rows});
+  }
+
+  return {mode: 'int_list', graph, stock, ir, gets: markedGets, lengths, ats, writes};
+}
+
+function verifyIndexGuard({ir, stock, lengths, ats}) {
+  const byId = new Map(ir.nodes.map(node => [node.id, node]));
+  const lengthsByGet = new Map();
+  for (const entry of lengths) {
+    const set = lengthsByGet.get(entry.getId) ?? new Set();
+    set.add(entry.node.id);
+    lengthsByGet.set(entry.getId, set);
+  }
+  for (const {node: at, getId, rowIndex} of ats) {
+    const lengthIds = lengthsByGet.get(getId) ?? new Set();
+    const validBranchIds = new Set();
+    for (const cond of ir.nodes) {
+      let minThreshold, expectedFamily;
+      if (cond.type === 'greater_than') { minThreshold = rowIndex; expectedFamily = 232; }
+      else if (cond.type === 'greater_than_or_equal_to') { minThreshold = rowIndex + 1; expectedFamily = 233; }
+      else continue;
+      const lenId = dependency(cond.args?.[0]);
+      if (!lengthIds.has(lenId)) continue;
+      if (cond.args?.[1]?.type !== 'int' || !Number.isInteger(cond.args[1].value) || cond.args[1].value < minThreshold) continue;
+      const comparison = stock.get(cond.id);
+      if (family(comparison) !== expectedFamily) continue;
+      const giaThreshold = readGiaInt32Literal(pins(comparison).get('3:1'));
+      if (giaThreshold !== cond.args[1].value || giaThreshold < minThreshold) continue;
+      if (int(one(pins(comparison).get('3:0'), 5), 1) !== lenId) continue;
+      for (const branchNode of ir.nodes) {
+        if (branchNode.type !== 'double_branch' || dependency(branchNode.args?.[0]) !== cond.id) continue;
+        const branch = stock.get(branchNode.id);
+        if (family(branch) === 2 && int(one(pins(branch).get('3:0'), 5), 1) === cond.id) {
+          validBranchIds.add(branchNode.id);
+        }
+      }
+    }
+    checked(validBranchIds.size >= 1, `Expected a row-count guard branch for row index ${rowIndex}.`);
+    const dependent = new Set([at.id]);
+    for (let size = 0; size !== dependent.size;) {
+      size = dependent.size;
+      for (const node of ir.nodes) if (node.args?.some(arg => dependent.has(dependency(arg)))) dependent.add(node.id);
+    }
+    const reachesConsumer = skipTrue => {
+      const pending = ir.nodes.filter(node => node.type.startsWith('when_') || node.type === 'monitor_signal').map(node => node.id), visited = new Set();
+      while (pending.length) {
+        const current = pending.pop();
+        if (visited.has(current)) continue;
+        visited.add(current);
+        if (dependent.has(current)) return true;
+        for (const edge of byId.get(current).next ?? []) {
+          const target = typeof edge === 'number' ? edge : edge.node_id;
+          checked(byId.has(target), 'Dangling IR flow edge.');
+          if (!(skipTrue && validBranchIds.has(current) && (edge.source_index ?? 0) === 0)) pending.push(target);
+        }
+      }
+      return false;
+    };
+    checked(reachesConsumer(false) && !reachesConsumer(true), `A consumer of row ${rowIndex} bypasses its bounds guard.`);
+  }
 }
 
 function instantiate(node, index, editPin) {
@@ -348,11 +646,71 @@ function instantiate(node, index, editPin) {
     float(5, (index - 1) % 8 * 400), float(6, Math.floor((index - 1) / 8) * 200)]);
 }
 
-function lower(program, profile) {
-  const {stock, graph, get, set, length, at, list, token} = program;
+function rebindSlotPin(pin, slotKey) {
+  const value = one(pin, 3), textBox = one(value, 105);
+  return replace(pin, 3, 2, replace(value, 105, 2, replace(textBox, 1, 2, Buffer.from(slotKey, 'utf8'))));
+}
+
+function setPinInt32(pin, numberValue) {
+  checked(Number.isInteger(numberValue) && numberValue >= -2147483648 && numberValue <= 2147483647, 'Invalid signed integer literal.');
+  const value = one(pin, 3), integer = numberValue ? field(1, 0, BigInt.asUintN(64, BigInt(numberValue))) : empty;
+  return replace(pin, 3, 2, replace(value, 102, 2, integer));
+}
+
+function makeAssemblyListCountPin(count) {
+  checked(Number.isInteger(count) && count >= 0 && count <= 100, 'Invalid assembly_list element count.');
+  const pinIdx = field(1, 0, 3);
+  const integer = count ? field(1, 0, BigInt.asUintN(64, BigInt(count))) : empty;
+  const value = Buffer.concat([
+    field(1, 0, 2),
+    field(2, 0, 1),
+    field(4, 2, field(1, 0, 1)),
+    field(102, 2, integer),
+  ]);
+  return Buffer.concat([
+    field(1, 2, pinIdx),
+    field(2, 2, pinIdx),
+    field(3, 2, value),
+    field(4, 0, 3),
+  ]);
+}
+
+function insertPinBefore(node, targetKey, newPin) {
+  const pinField = field(4, 2, newPin);
+  const parts = [];
+  let inserted = false;
+  for (const entry of fields(node)) {
+    if (!inserted && entry.id === 4) {
+      const idx = one(entry.data, 1);
+      if (`${int(idx, 1)}:${optionalInt(idx, 2)}` === targetKey) {
+        parts.push(pinField);
+        inserted = true;
+      }
+    }
+    parts.push(entry.raw);
+  }
+  checked(inserted, `Missing target pin ${targetKey} for insertion.`);
+  return Buffer.concat(parts);
+}
+
+function setPinLink(pin, link) {
+  return Buffer.concat([...fields(pin).filter(entry => entry.id !== 5).map(entry => entry.raw), field(5, 2, link)]);
+}
+
+function stripPinLinks(pin) {
+  return Buffer.concat(fields(pin).filter(entry => entry.id !== 5).map(entry => entry.raw));
+}
+
+function lower(program, profile, binding) {
+  const {stock, graph, gets, lengths, ats, writes} = program;
   const {known, affiliations, roleIds} = profile;
-  const assembleIndex = Math.max(...stock.keys()) + 1, splitIndex = assembleIndex + 1;
-  checked(splitIndex <= 0x7fffffff, 'Native node indices exceed the range.');
+  const {memberTypeId, slotKey} = binding;
+  let nextIndex = Math.max(...stock.keys()) + 1;
+  const allocIndex = () => {
+    const assigned = nextIndex++;
+    checked(assigned <= 0x7fffffff, 'Native node indices exceed the range.');
+    return assigned;
+  };
   const reference = (pin, arg) => {
     const link = one(pin, 5);
     for (const tag of [2, 3]) {
@@ -367,53 +725,145 @@ function lower(program, profile) {
     checked(arg?.type === 'conn' && arg.value.type === type && stock.has(dependency(arg)), 'Unexpected compiled parameter type.');
     return reference(stockPin, arg);
   };
-  const replacements = new Map();
-  for (const [node, nodeFamily, links] of [
-    [get, 50, {'3:0': argsLink(get, '3:0', 0, 'entity')}],
-    [length, 142, {'3:0': argsLink(length, '3:0', 0, 'int_list')}],
-    [at, 128, {'3:0': argsLink(at, '3:0', 0, 'int_list')}],
-    [set, 22, {'3:0': argsLink(set, '3:0', 0, 'entity'), '3:2': argsLink(set, '3:2', 2, 'int_list')}],
-  ]) {
-    replacements.set(node.id, instantiate(known.get(nodeFamily), node.id, (key, pin) => links[key] ? replace(pin, 5, 2, links[key]) : pin));
-  }
-  const stockSetFlow = [...pins(stock.get(set.id))].filter(([key]) => key.startsWith('2:')).map(([, pin]) => field(4, 2, pin));
-  checked([...pins(known.get(22)).keys()].every(key => !key.startsWith('2:')), 'The witness Set already has unsupported execution wiring.');
-  replacements.set(set.id, Buffer.concat([replacements.get(set.id), ...stockSetFlow]));
   const retarget = (pin, target) => replace(pin, 5, 2, replace(one(pin, 5), 1, 0, target));
-  replacements.set(list.id, instantiate(known.get(169), list.id,
-    (key, pin) => key === '3:1' ? retarget(pin, assembleIndex) : pin));
-  const assemble = instantiate(known.get(roleIds[0]), assembleIndex, (key, pin) => {
-    checked(key === '3:0', 'Unexpected assembly instance member pin.');
-    if (token.type === 'conn') {
-      const linked = [...pins(stock.get(list.id)).values()].filter(input => messages(input, 5).length);
-      checked(linked.length === 1, 'Expected one compiled integer input edge.');
-      return Buffer.concat([...fields(pin).filter(entry => entry.id !== 3 && entry.id !== 5).map(entry => entry.raw),
-        field(5, 2, reference(linked[0], token))]);
+  checked([...pins(known.get(22)).keys()].every(key => !key.startsWith('2:')), 'The witness Set already has unsupported execution wiring.');
+
+  const replacements = new Map();
+  const assembleNodes = [];
+  const splitNodes = [];
+  const splitByAtId = new Map();
+
+  for (const get of gets) {
+    const entityLink = argsLink(get, '3:0', 0, 'entity');
+    replacements.set(get.id, instantiate(known.get(50), get.id, (key, pin) => {
+      if (key === '3:0') return setPinLink(pin, entityLink);
+      if (key === '3:1') return rebindSlotPin(pin, slotKey);
+      return pin;
+    }));
+  }
+
+  for (const {node: length, argType} of lengths) {
+    const listLink = argsLink(length, '3:0', 0, argType);
+    replacements.set(length.id, instantiate(known.get(142), length.id,
+      (key, pin) => key === '3:0' ? setPinLink(pin, listLink) : pin));
+  }
+
+  for (const {node: at, rowIndex, argType} of ats) {
+    const listLink = argsLink(at, '3:0', 0, argType);
+    replacements.set(at.id, instantiate(known.get(128), at.id, (key, pin) => {
+      if (key === '3:0') return setPinLink(pin, listLink);
+      if (key === '3:1') return setPinInt32(pin, rowIndex);
+      return pin;
+    }));
+  }
+
+  const listTemplatePins = pins(known.get(169));
+  const listHasCountPin = listTemplatePins.has('3:0');
+  const listTemplateLink = one(listTemplatePins.get('3:1'), 5);
+  const attachSetFlow = (setId, body) => {
+    const stockSetFlow = [...pins(stock.get(setId))].filter(([key]) => key.startsWith('2:')).map(([, pin]) => field(4, 2, pin));
+    return Buffer.concat([body, ...stockSetFlow]);
+  };
+
+  for (const op of writes) {
+    const entityLink = argsLink(op.set, '3:0', 0, 'entity');
+    if (op.kind === 'single-int') {
+      const assembleIndex = allocIndex();
+      const valueLink = argsLink(op.set, '3:2', 2, 'int_list');
+      replacements.set(op.set.id, attachSetFlow(op.set.id, instantiate(known.get(22), op.set.id, (key, pin) => {
+        if (key === '3:0') return setPinLink(pin, entityLink);
+        if (key === '3:1') return rebindSlotPin(pin, slotKey);
+        if (key === '3:2') return setPinLink(pin, valueLink);
+        return pin;
+      })));
+      replacements.set(op.list.id, instantiate(known.get(169), op.list.id, (key, pin) => {
+        if (key === '3:0') return setPinInt32(pin, 1);
+        if (key === '3:1') return retarget(pin, assembleIndex);
+        return pin;
+      }));
+      assembleNodes.push(instantiate(known.get(roleIds[0]), assembleIndex, (key, pin) => {
+        checked(key === '3:0', 'Unexpected assembly instance member pin.');
+        if (op.token.type === 'conn') {
+          const linked = [...pins(stock.get(op.list.id)).values()].filter(input => messages(input, 5).length);
+          checked(linked.length === 1, 'Expected one compiled integer input edge.');
+          return Buffer.concat([...fields(pin).filter(entry => entry.id !== 3 && entry.id !== 5).map(entry => entry.raw),
+            field(5, 2, reference(linked[0], op.token))]);
+        }
+        return setPinInt32(pin, op.token.value);
+      }));
+    } else if (op.kind === 'clear') {
+      replacements.set(op.set.id, attachSetFlow(op.set.id, instantiate(known.get(22), op.set.id, (key, pin) => {
+        if (key === '3:0') return setPinLink(pin, entityLink);
+        if (key === '3:1') return rebindSlotPin(pin, slotKey);
+        if (key === '3:2') return stripPinLinks(pin);
+        return pin;
+      })));
+    } else {
+      const valueLink = argsLink(op.set, '3:2', 2, 'dict');
+      replacements.set(op.set.id, attachSetFlow(op.set.id, instantiate(known.get(22), op.set.id, (key, pin) => {
+        if (key === '3:0') return setPinLink(pin, entityLink);
+        if (key === '3:1') return rebindSlotPin(pin, slotKey);
+        if (key === '3:2') return setPinLink(pin, valueLink);
+        return pin;
+      })));
+      const dictPins = pins(stock.get(op.dict.id));
+      const assembleIndices = op.rows.map(() => allocIndex());
+      for (const {key, valArg, valPinKey} of op.rows) {
+        const memberLink = reference(dictPins.get(valPinKey), valArg);
+        assembleNodes.push(instantiate(known.get(roleIds[0]), assembleIndices[key], (pinKey, pin) => {
+          checked(pinKey === '3:0', 'Unexpected assembly instance member pin.');
+          return Buffer.concat([...fields(pin).filter(entry => entry.id !== 3 && entry.id !== 5).map(entry => entry.raw),
+            field(5, 2, memberLink)]);
+        }));
+      }
+      let assembled = instantiate(known.get(169), op.dict.id, (key, pin) => {
+        if (key === '3:0') return setPinInt32(pin, assembleIndices.length);
+        if (!key.startsWith('3:')) return pin;
+        const slotIndex = Number(key.slice(2));
+        if (slotIndex >= 1 && slotIndex <= assembleIndices.length) {
+          return setPinLink(pin, replace(listTemplateLink, 1, 0, assembleIndices[slotIndex - 1]));
+        }
+        return stripPinLinks(pin);
+      });
+      if (!listHasCountPin && assembleIndices.length > 1) {
+        assembled = insertPinBefore(assembled, '3:1', makeAssemblyListCountPin(assembleIndices.length));
+      }
+      replacements.set(op.dict.id, assembled);
     }
-    checked(Number.isInteger(token.value) && token.value >= -2147483648 && token.value <= 2147483647, 'Invalid signed integer literal.');
-    const value = one(pin, 3), integer = token.value ? field(1, 0, BigInt.asUintN(64, BigInt(token.value))) : empty;
-    return replace(pin, 3, 2, replace(value, 102, 2, integer));
-  });
-  const split = instantiate(known.get(roleIds[1]), splitIndex, (key, pin) => {
-    checked(key === '3:0', 'Unexpected split instance pin.');
-    return retarget(pin, at.id);
-  });
+  }
+
+  for (const {node: at} of ats) {
+    const splitIndex = allocIndex();
+    splitByAtId.set(at.id, splitIndex);
+    splitNodes.push(instantiate(known.get(roleIds[1]), splitIndex, (key, pin) => {
+      checked(key === '3:0', 'Unexpected split instance pin.');
+      return retarget(pin, at.id);
+    }));
+  }
+
   function useSplit(pin) {
     return Buffer.concat(fields(pin).map(entry => {
-      if (entry.id !== 5 || int(entry.data, 1) !== at.id) return entry.raw;
-      checked(entry.wire === 2 && int(pin, 4) === 3 && [2, 3].every(tag =>
+      if (entry.id !== 5) return entry.raw;
+      const splitIndex = splitByAtId.get(int(entry.data, 1));
+      if (splitIndex === undefined) return entry.raw;
+      checked(entry.wire === 2 && int(pin, 4) === memberTypeId && [2, 3].every(tag =>
         int(one(entry.data, tag), 1) === 4 && optionalInt(one(entry.data, tag), 2) === 0), 'Unexpected compiled read consumer.');
       return field(5, 2, replace(entry.data, 1, 0, splitIndex));
     }));
   }
+
+  const finalAdded = [
+    ...assembleNodes.map(node => instantiate(node, nodeIndex(node), (_key, pin) => useSplit(pin))),
+    ...splitNodes,
+  ];
   const output = Buffer.concat([...fields(graph).map(entry => {
     if (entry.id !== 3) return entry.raw;
     const index = nodeIndex(entry.data);
     return field(3, 2, replacements.get(index) ?? instantiate(entry.data, index, (_key, pin) => useSplit(pin)));
-  }), field(3, 2, assemble), field(3, 2, split), ...affiliations.map(body => field(7, 2, body))]);
+  }), ...finalAdded.map(node => field(3, 2, node)), ...affiliations.map(body => field(7, 2, body))]);
   checked(!Object.values(nativeSaveBuildMarkers).some(marker => output.includes(Buffer.from(marker))), 'A reserved compiler marker leaked into the native graph.');
   same(messages(output, 7), affiliations, 'Native graph affiliations changed during lowering.');
-  checked(nodes(output).size === stock.size + 2, 'Native graph node count differs from the plan.');
+  checked(nodes(output).size === stock.size + finalAdded.length, 'Native graph node count differs from the plan.');
   return output;
 }
 
@@ -441,9 +891,9 @@ export function buildNativeSaveGraph(args, workspace) {
     }
     stockAchievements = verifyAchievementGraphBindings({gia: options.compiledGia, graphId, bindings});
   }
-  const program = verify('INVALID_STOCK', () => stockProgram(options.compiledGia, options.compiledIr, context.targetSlot, graphId));
+  const program = verify('INVALID_STOCK', () => stockProgram(options.compiledGia, options.compiledIr, context.targetSlot, graphId, binding, context.targetSignals));
   verify('UNGUARDED_READ', () => verifyIndexGuard(program));
-  const replacement = verify('INVALID_STOCK', () => lower(program, profile));
+  const replacement = verify('INVALID_STOCK', () => lower(program, profile, binding));
   if (context.crossLevel) {
     verify('WITNESS_REFERENCE', () => verifyEmittedWitnessReferences(replacement,
       {...context.witness, bytes: witnessBytes}, binding.structure, profile.roleIds));

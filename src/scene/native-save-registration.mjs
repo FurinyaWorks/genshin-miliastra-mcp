@@ -58,13 +58,22 @@ function readPinnedLevel(receipt,side) {
 function checkDonorBinding(config,{templateId,structId}) {
   const [template]=config.templates,[structure]=config.structures;
   const member=structure?.fields[0];
+  const outerLength=template?.entries?.[0]?.outerLength;
+  const validInt=member?.typeId===3&&member.defaultStatus==='observed'&&member.default===0;
+  const validIntList=member?.typeId===8&&member.defaultStatus==='observed'&&
+    member.encodedDefaultLength>=1&&member.encodedDefaultLength<=100&&
+    Array.isArray(member.default)&&member.default.length===member.encodedDefaultLength&&
+    member.default.every(value=>Number.isInteger(value)&&value>=-0x80000000&&value<=0x7fffffff);
   if(config.issues.length||config.templateStatus!=='observed'||config.structureStatus!=='observed'||
       config.templates.length!==1||config.structures.length!==1||config.enabledTemplateId!==templateId||
       template.templateId!==templateId||template.libraryRegistered!==true||template.enabled!==true||
       template.entries?.length!==1||template.entries[0].structId!==structId||
+      !Number.isInteger(outerLength)||outerLength<1||outerLength>200||
       structure.structId!==structId||structure.libraryRegistered!==true||structure.nodeReferenceStatus!=='observed'||
-      structure.fields.length!==1||member.typeId!==3||member.defaultStatus!=='observed'||member.default!==0) {
-    fail(`${prefix}_DONOR_UNSUPPORTED`,'The donor must have the declared enabled template with one registered slot and a zero-default integer structure.',{templateId,structId});
+      structure.fields.length!==1||(!validInt&&!validIntList)) {
+    fail(`${prefix}_DONOR_UNSUPPORTED`,
+      'The donor must have the declared enabled template with one registered slot and a zero-default integer or 1..100 integer-list structure.',
+      {templateId,structId});
   }
   return {template,structure};
 }
@@ -131,12 +140,40 @@ function copyLibraryRows(targetLibrary,donorLibrary,targets) {
   return {library:Buffer.concat(original.map(part=>replacements.get(part)??part.raw)),copied};
 }
 
+function checkPreservedSignalDefinitions(targetGraph) {
+  const signalLinkTags=new Set([101,102,108]);
+  const structureLinkTags=new Set([104,105,106]);
+  const existingDefinitions=byId(targetGraph,2);
+  const existingNodeIds=new Set();
+  for(const record of existingDefinitions) {
+    let nodeId,linkTags;
+    try {
+      if(record.wire!==2)throw new Error('Non-message f10.f2 record.');
+      const def=one(record.data,1),head=one(one(def,4),1);
+      nodeId=one(head,5,0);
+      linkTags=fields(one(def,107)).filter(part=>part.wire===2).map(part=>part.id);
+    } catch {
+      fail(`${prefix}_TARGET_OCCUPIED`,'The target contains an unrecognized custom definition in f10.f2.');
+    }
+    if(nodeId<=0n||nodeId>0xffffffffn||existingNodeIds.has(nodeId)||
+        linkTags.some(tag=>structureLinkTags.has(tag))||!linkTags.some(tag=>signalLinkTags.has(tag))) {
+      fail(`${prefix}_TARGET_OCCUPIED`,'The target contains non-signal or conflicting custom definitions in f10.f2.');
+    }
+    existingNodeIds.add(nodeId);
+  }
+  for(const registry of byId(targetGraph,5)) {
+    if(registry.wire!==2)fail(`${prefix}_TARGET_OCCUPIED`,'The target contains an unrecognized signal registry record in f10.f5.');
+  }
+  return {existingDefinitions,existingNodeIds};
+}
+
 function planCopy(target,donor,binding) {
   const targetGraph=fields(one(target.root,10)),donorGraph=fields(one(donor.root,10));
   if(target.config.structures.length||target.config.templates.length||one(target.root,31).length||
-      targetGraph.some(p=>[2,5,6].includes(p.id))) {
-    fail(`${prefix}_TARGET_OCCUPIED`,'The target must have empty native templates, structures, custom definitions and signal registries.');
+      targetGraph.some(p=>p.id===6)) {
+    fail(`${prefix}_TARGET_OCCUPIED`,'The target must have empty native templates and structures.');
   }
+  const {existingDefinitions,existingNodeIds}=checkPreservedSignalDefinitions(targetGraph);
   requireKnown(!target.config.issues.length&&target.config.structureStatus==='observed'&&target.config.templateStatus==='absent',
     'The target native registries could not be verified empty.');
   const {template,structure}=checkDonorBinding(donor.config,binding);
@@ -148,6 +185,9 @@ function planCopy(target,donor,binding) {
     one(structureRecord.data,1).equals(one(structureRecord.data,2))&&one(structureRecord.data,5,0)===1n,
   'Unrecognized native structure mirrors.');
   const roleIds=checkDefinitionRoles(definitions,structure);
+  if(roleIds.some(roleId=>existingNodeIds.has(roleId))) {
+    fail(`${prefix}_TARGET_OCCUPIED`,'A target f10.f2 definition ID collides with a donor native role ID.');
+  }
   const identifiers=new Set([BigInt(structure.structId),...roleIds]);
   const encodedIdentifiers=[...identifiers].map(varint);
   const containsIdentifier=part=>part.wire===0?identifiers.has(part.value):
@@ -161,7 +201,7 @@ function planCopy(target,donor,binding) {
     'A donor registration contains the donor level identity.');
   requireKnown(targetGraph.every((p,i)=>i===0||p.id>=targetGraph[i-1].id),'Unrecognized target graph library field order.');
   const graphLibrary=Buffer.concat([
-    ...raw(targetGraph.filter(p=>p.id<2)),...raw(definitions),...raw(targetGraph.filter(p=>p.id>2&&p.id<6)),
+    ...raw(targetGraph.filter(p=>p.id<2)),...raw(existingDefinitions),...raw(definitions),...raw(targetGraph.filter(p=>p.id>2&&p.id<6)),
     structureRecord.raw,...raw(targetGraph.filter(p=>p.id>6)),
   ]);
   const templateLibrary=joinRecords(saveRows);
@@ -205,7 +245,8 @@ export function copyNativeSaveRegistration(args,workspace) {
       if(readback.evidence.fileSha256!==outputSha256||readback.mapId!==destination.config.mapId||
           readback.editorVersion!==editorVersion||readback.issues.length||!isDeepStrictEqual(changed,changedRootFields)||
           layout(outputParts)!==layout(inputParts)||updates.some(([id,data])=>!one(root,id).equals(data))||
-          !isDeepStrictEqual(raw(fields(one(root,10)).filter(p=>!transplantedGraphFields.includes(p.id))),raw(fields(one(destination.root,10))))||
+          !isDeepStrictEqual(raw(fields(one(root,10)).filter(p=>!transplantedGraphFields.includes(p.id))),
+            raw(fields(one(destination.root,10)).filter(p=>!transplantedGraphFields.includes(p.id))))||
           !isDeepStrictEqual(readback.templates,[template])||!isDeepStrictEqual(readback.structures,[structure])) {
         fail(`${prefix}_READBACK_MISMATCH`,'The staged registration copy did not match its inputs.');
       }

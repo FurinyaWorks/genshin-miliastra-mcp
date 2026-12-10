@@ -12,7 +12,7 @@ import { buildNativeSaveGraph } from './scene/native-save-build.mjs';
 import { createNativeSave } from './scene/native-save-create.mjs';
 import { copyNativeSaveRegistration, copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
 import { assertIsolatedSaveWorkspace, publishVerifiedSaveCopy } from './scene/save-copy.mjs';
-import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject, readSavedGraphs } from './adapter.mjs';
+import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject, patchGiaSignals, readSavedGraphs } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
 import { inspectCompiledAssetText } from './compiled-text-check.mjs';
 import { applyAchievements, compareAchievementRoundtrip, inspectAchievements } from './scene/achievements.mjs';
@@ -445,6 +445,8 @@ export class Service {
       const actual=sha(role==='target'?mapBytes:fs.readFileSync(file));
       if(actual!==expected)fail('NATIVE_SAVE_BUILD_STALE','The GIL differs from the declared source revision.',{role,reason:'sha256-mismatch',actual});
     }
+    const faults=signalDeclarationFaults({mapPath,mapBytes,code});
+    if(faults.length)fail('SIGNAL_PARAMETERS_DIFFER',faults[0].problem,{graphId:request.graphId,signals:faults});
     const prepared=achievementBindings===undefined?null:prepareAchievementGraphBindings({
       mapPath,mapBytes,mapping:achievementBindings,graphs:[{graphId:request.graphId,code}],
     });
@@ -472,6 +474,7 @@ export class Service {
         fail('INVALID_WORKSPACE','The native graph build workspace changed.');
       fs.rmSync(scratch,{recursive:true,force:true});
     }
+    compiledGia=patchGiaSignals(mapBytes,compiledGia);
     const achievementPlan=prepared?{mapping:prepared.mapping,bindings:prepared.graphs[0].bindings}:undefined;
     return {...buildNativeSaveGraph({...request,mapPath,witnessMapPath,compiledGia,compiledIr,achievementPlan},workspace),codeSha256,
       ...(prepared?{compiledCodeSha256}:{})};

@@ -35,8 +35,8 @@ JS
 
 - `inspectSaveConfig` 核对 GIL 文件种类 `2`，读取地图标识、`f10.f6` 双镜像结构体、配置 ID、内部索引、成员 ID 和类型。默认值当前解码 GUID、整数、布尔值、浮点数、字符串和整数列表的已知载荷形态。其余类型或未识别值标作 `unknown`。整数列表可读回 `encodedDefaultLength`，平台 `innerLength` 仍待实测。
 - `libraryRegistered` 表示该配置 ID 的 `f6` 库条目是否注册。国服 7.2 局内存档结构体使用 `33` 类页签和 `4600` 条目。无该区或无法读取返回 `null`。`nodeReferences` 给出结构体 ID 同时匹配 `f10.f2` 内角色链接和引脚类型的所有定义 ID，`nodeReferencesByGraphType` 按图类型提供同一证据。国服 7.2 声明校验只要求 `20000` 服务器图的拼装、拆分和修改三种定义各自唯一。
-- 模板区没有模板记录时返回 `templateStatus: "absent"`。模板 ID、名称可读时返回 `"observed"`，并通过 `f6` 中类型 `31` 页签的 `4400` 条目核对注册。遇到无法读回的记录、未知布局，或没有模板记录却存在 `4400` 注册时，返回 `"unknown"`，可读记录仍保留在 `templates`。具名模板可声明 `expected.template.name` 和可选 `templateId`，用于核对身份、名称和注册。国服 7.2 中有且仅有一个已注册的模板、并且只有见证的单槽时，可以核验 `enabled` 和 `entries`。未绑定的槽对应空数组，已绑定的槽返回结构体名称、`structId` 和 `outerLength`。其他布局的开关、条目和运行时玩家变量仍待取证。
-- 国服 7.2 的只读入口另支持同一首槽形态绑定「两个整数、一个整数列表」的结构。已见外层长度为 `1`、`2`、`106`、`107`，三个默认值须可读，整数列表默认载荷须含两个元素，注册与服务器节点仍按已有规则核验。官方实验结构 `LabRunState` 的成员为 `hp=0`、`schemaVersion=0`、`deck=[0,0]`。未绑定样本 `14c9d3128454` 的列表载荷只记录 packed 默认元素，声明中的平台 `innerLength` 仍为 `unknown`。混合槽的配置写入、玩家图编译与旧档恢复保持现有门槛。
+- 模板区没有模板记录时返回 `templateStatus: "absent"`。模板 ID、名称可读时返回 `"observed"`，并通过 `f6` 中类型 `31` 页签的 `4400` 条目核对注册。遇到无法读回的记录、未知布局，或没有模板记录却存在 `4400` 注册时，返回 `"unknown"`，可读记录仍保留在 `templates`。具名模板可声明 `expected.template.name` 和可选 `templateId`，用于核对身份、名称和注册。国服 7.2 中有且仅有一个已注册的模板、并且只有见证的单槽（固定槽键 SSOT `nativeSaveSlotKey = '1_chip_1'`）时，可以核验 `enabled`、`slotKey`、`entries` 与可选 `totalIntCapacity`。未绑定的槽对应空数组；已绑定的槽支持传统单整数结构（`typeId = 3`，`outerLength ∈ [1, 2]`）以及单整数列表结构（`typeId = 8`，`1 <= innerLength <= 100`，`1 <= outerLength <= 200`，例如 `RunSave { data: int[100] }`，并返回 `totalIntCapacity = outerLength × innerLength`），返回结构体名称、`structId` 和 `outerLength`。其他布局的开关、条目和运行时玩家变量仍待取证。
+- 国服 7.2 的只读入口另支持同一首槽形态绑定「两个整数、一个整数列表」的结构。已见外层长度为 `1`、`2`、`106`、`107`，三个默认值须可读，整数列表默认载荷须含两个元素，注册与服务器节点仍按已有规则核验。官方实验结构 `LabRunState` 的成员为 `hp=0`、`schemaVersion=0`、`deck=[0,0]`。未绑定样本 `14c9d3128454` 的列表载荷只记录 packed 默认元素，声明中的平台 `innerLength` 仍为 `unknown`。多成员混合槽的配置写入、玩家图编译与旧档恢复保持现有门槛（不纳入单整数列表写入通道）。
 - 对比同一实验关卡连续导出时，查看 `evidence.saveLibrary`。它记录根字段 `f31` 的有无，每个 `f31` 与 `f31.f1` 完整 wire 字段的 SHA-256，以及其直接子字段的编号、线型和次数。`fields: null` 表示对应载荷无法解析为 Protobuf 字段。遇到无法读取或重复的 `f31`，`templateRecordCount` 为 `null`，仍可核对独立可读的结构体证据。指纹变化只表明字节变化。
 - 国服 7.2 同一实验关卡的两次官档（`df15622a4b0f`、`33e5088f661a`）具有相同的模板记录 `f31.f1`。后件另有两条长度定界的试玩临时数据记录 `f31.f3`。`scene_inspect_save_config` 和 `scene_validate_save_config` 仍可回读唯一模板及其已知单槽。试玩记录只计入外层 wire 指纹与形状，内部值和试玩持久性仍为 `unknown`。容量匹配仍核对完整 `f31`，副本写入仍要求原先见证的单记录形态。
 - `issues` 中的 `UNSUPPORTED_STRUCTURE_RECORD` 可附带 `structureRecord`。当原生结构体的配置 ID 和双镜像已能解码，但外层或镜像校验失败时，记录 `structId`、失败的校验项 `conflicts`，以及 `internalId` 和 `memberCount` 的外层值与两份镜像值。存储的整数按原值返回十进制字符串，缺少的外层字段为 `null`，镜像成员数是读取到的条目数。`libraryRegistered` 按同一配置 ID 核对相应版本的库注册，无法读取时为 `null`。这些字段用于排查候选和采集后续对照，结构体校验仍为 `unknown`。
@@ -88,11 +88,11 @@ JS
 
 ## 写入隔离副本
 
-`scene_apply_save_config` 可以修改上述国服 7.2 单模板、单槽。先通过 `scene_inspect_save_config` 读取原件的 `evidence.fileSha256`、`mapId`、`templates[].templateId`。将这些值填到 `mapping.sourceSha256`、`mapping.levelIdentity`、`template.templateId`，并设置 `testCopyConfirmed: true`。可以提供 `template.enabled`、`template.entry` 或两者。不填 `enabled` 时保留开关。不填 `entry` 时保留原绑定和长度。
+`scene_apply_save_config` 可以修改上述国服 7.2 单模板、单槽（固定槽键 `slotKey = '1_chip_1'`）。先通过 `scene_inspect_save_config` 读取原件的 `evidence.fileSha256`、`mapId`、`templates[].templateId`。将这些值填到 `mapping.sourceSha256`、`mapping.levelIdentity`、`template.templateId`，并设置 `testCopyConfirmed: true`。可以提供 `template.enabled`、`template.entry` 或两者。不填 `enabled` 时保留开关。不填 `entry` 时保留原绑定和长度。
 
-`entry` 使用 `{ "structId": 1077936129, "outerLength": 2 }` 形式。`structId` 填当前关卡读回的注册 ID，结构体须有一个默认值为 `0` 的整数成员及可核验的服务器节点定义。已有绑定须保留结构体 ID。`outerLength` 支持 `1` 和 `2`，省略时保持既有长度，首次绑定时默认 `1`。可选 `outputName` 使用 1 到 60 个英文字母、数字、下划线或连字符。
+`entry` 使用 `{ "structId": 1077936129, "outerLength": 2 }` 形式。`structId` 填当前关卡读回的注册 ID，支持两类可核验服务器节点定义的单成员结构：传统单整数（`typeId = 3`，默认值 `0`，`outerLength ∈ [1, 2]`）以及单整数列表（`typeId = 8`，`1 <= innerLength <= 100`，`1 <= outerLength <= 200`，例如 `RunSave { data: int[100] }`，回执另暴露 `slotKey` 与 `totalIntCapacity`）。已有绑定须保留结构体 ID。省略 `outerLength` 时保持既有长度，首次绑定时默认 `1`。可选 `outputName` 使用 1 到 60 个英文字母、数字、下划线或连字符。
 
-工具验证工作区内的暂存文件，再原子发布到工作区 `scenes/saves`。相同输入和目标复用已验证的副本。已有不同内容时拒绝覆盖。返回的 `mapping` 随副本更新。工具只改变目标模板受支持的字段及相应容器长度，保留源文件和未知根字段 `f46`。写后验证仅覆盖静态字节和读回。创建模板或结构体、修改成员、多个模板或槽、其它结构体或长度及官方导入、运行和持久恢复仍待验证。
+工具验证工作区内的暂存文件，再原子发布到工作区 `scenes/saves`。相同输入和目标复用已验证的副本。已有不同内容时拒绝覆盖。返回的 `mapping` 随副本更新。工具只改变目标模板受支持的字段及相应容器长度，保留源文件和未知根字段 `f46`。写后验证仅覆盖静态字节和读回。从零创建模板或结构体、修改成员、多模板或多槽、多成员复杂结构，以及官方导入、面板数据量实测、运行和跨局持久恢复仍待验证或尚未实现。
 
 ## 字节证据
 
@@ -175,7 +175,7 @@ JS
 
 ## 从官方见证存档复制玩家图
 
-`scene_copy_native_save_graph` 在工作区创建一份 GIL 副本，将同一关卡的官方保存见证中完整的玩家服务器图写入既有图槽。适用于 CNRELWin7.2.0、已启用的已注册单槽模板，以及带 Type 26 针脚和相应 affiliation 的原生结构体图。输出按原字节保留图节点、针脚和 affiliation 的未知字段。
+`scene_copy_native_save_graph`（`src/scene/native-save-graph.mjs`）在工作区创建一份 GIL 副本，将同一关卡的官方保存见证中完整的玩家服务器图写入既有图槽。适用于 CNRELWin7.2.0、已启用的已注册单槽模板（单整数或单整数列表），以及带 Type 26 针脚和相应 affiliation 的原生结构体图。整图复制时严格核验真正原生存档 `Get(50)`/`Set(22)` 节点的引脚 `3:1 === '1_chip_1'`（`nativeSaveSlotKey`）：若见证错误绑定为 `structure.name` 则直接拒绝，不做隐式改绑；普通自定义变量节点不受影响（零误报）。输出按原字节保留图节点、针脚和 affiliation 的未知字段。
 
 传入 `mapPath`、`witnessMapPath`、两份文件的 `sourceSha256` 和 `witnessSha256`、内嵌 `levelIdentity`、`graphId` 以及 `testCopyConfirmed: true`。目标与见证的图 ID、图名和图类型须一致，且均有同一唯一且启用的玩家模板挂载。图外上下文须逐字节一致，包括模板、结构定义、节点定义和注册。允许官方保存样本中已观察到的 `f46` 第一记录的两个整数变化，副本保留目标的全部 `f46`。
 
@@ -187,7 +187,7 @@ MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_copy_native
 
 ## 从 TypeScript 构建原生玩家存档图
 
-`scene_build_native_save_graph` 将受限的存档读写协议接入普通 Genshin-TS 类型检查和编译。目标是 CNRELWin7.2.0 关卡中已挂到玩家模板的空服务器图。该关卡应已有启用并注册的单槽模板，绑定只有一个整数成员的现有结构。官方见证提供已保存的 Get、Set、列表和结构体节点及其注册，见证图 ID 可与目标图 ID 不同。
+`scene_build_native_save_graph`（`src/scene/native-save-build.mjs`，经 `src/core.mjs` 与 `src/adapter.mjs` 驱动）将受限的存档读写协议接入普通 Genshin-TS 类型检查和编译。目标是 CNRELWin7.2.0 关卡中已挂到玩家模板的空服务器图。该关卡应已有启用并注册的单槽模板（`slotKey = '1_chip_1'`），绑定既有单整数结构（`typeId = 3`，`outerLength ∈ [1, 2]`）或既有单整数列表结构（`typeId = 8`，例如 `RunSave { data: int[100] }`，`1 <= innerLength <= 100`，`1 <= outerLength <= 200`）。官方见证提供已保存的 Get、Set、列表和结构体节点及其注册，见证图 ID 可与目标图 ID 不同。构建器会将产出的原生存档 `Get(50)`/`Set(22)` 节点的引脚 `3:1` 统一重绑为 `'1_chip_1'`（即使原始见证来自旧的 `structure.name` 样本）。
 
 以下为同关卡见证的 MCP 参数。
 
@@ -207,7 +207,7 @@ MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_copy_native
 }
 ```
 
-下例的图 ID 和名称对应目标空槽。写入表达式生成单行整数值，写入时替换整个持久化列表。读取先检查列表长度，并在正数分支中读取索引 `0` 的成员。
+下例为传统单整数结构对应的目标空槽源码：写入表达式生成单行整数值，写入时替换整个持久化列表；读取先检查列表长度，并在正数分支中读取索引 `0` 的成员。针对单整数列表结构（`RunSave { data: int[100] }`），构建器额外支持多行 `int_list` 占位（以 `dict<'int', 'int_list'>` 承载多行索引读写）与空列表写入以实现 `clear()`；同时仅允许目标已注册的 `monitor_signal` / `send_signal` / `clientScript` 节点（`kind = 22001`）进入白名单，在编译前执行 `signalDeclarationFaults` 校验，并将 `monitor_signal` 纳入受保护读取 BFS 起点以强制 `NATIVE_SAVE_BUILD_UNGUARDED_READ` 守卫检查。
 
 ```ts
 import { g } from 'genshin-ts/runtime/core';
@@ -226,9 +226,9 @@ g.server({ id: 1073741826, name: '_GSTS_ExampleSaveGraph' })
   });
 ```
 
-跨关卡使用官方见证时，加上 `witnessLevelIdentity`，填见证 GIL 的内嵌关卡 ID。`levelIdentity` 始终填目标 ID。两个 ID 都须与各自输入一致并互不相同。目标还没有注册时，可先用 `scene_copy_native_save_registration` 将真实见证中的匹配注册复制到兼容的目标副本，再用 `scene_add_graph` 以 `attachToPrefab: "player"` 准备空图。读取最后一个副本的 SHA-256 用作 `sourceSha256`，图 ID 和名称用该步骤的回执。
+跨关卡使用官方见证时，加上 `witnessLevelIdentity`，填见证 GIL 的内嵌关卡 ID。`levelIdentity` 始终填目标 ID。两个 ID 都须与各自输入一致并互不相同。目标还没有注册时，可先用 `scene_copy_native_save_registration`（`src/scene/native-save-registration.mjs`）将真实见证中的匹配注册复制到兼容的目标副本（支持单整数与 `RunSave { data: int[100] }` 且 `outerLength = 1..200`，复制期间保留目标既有 `f10.f5`/`f10.f2` 信号定义并避免 ID 冲突），再用 `scene_add_graph` 以 `attachToPrefab: "player"` 准备空图。读取最后一个副本的 SHA-256 用作 `sourceSha256`，图 ID 和名称用该步骤的回执。
 
-跨关卡构建核对玩家模板身份、原生定义、注册和模板绑定。已有外层长度 1 和 2 均来自真实对照，构建保留目标配置和图挂载。工具核对见证原生节点的局部接线，再用本轮编译的 GIA 和 IR 构建目标图并读回 GIL。图中若残留可识别的见证专属引用，构建失败。参数可选 `outputName` 固定副本文件名。回执包含两个输入哈希、`codeSha256`、图哈希和输出哈希，跨关卡时还会返回 `witnessLevelIdentity`。失败时没有发布的候选，官方导入、运行与跨局持久性均待实测。
+跨关卡构建（`src/scene/native-save-cross-level.mjs`）核对玩家模板身份、原生定义、注册和模板绑定。单整数既有外层长度 `1`、`2` 来自真实对照，单整数列表 `outerLength = 1..200` 已完成离线单测覆盖，构建保留目标配置和图挂载。工具核对见证原生节点的局部接线，再用本轮编译的 GIA 和 IR 构建目标图并读回 GIL。图中若残留可识别的见证专属引用，构建失败。参数可选 `outputName` 固定副本文件名。回执包含两个输入哈希、`codeSha256`、图哈希和输出哈希，跨关卡时还会返回 `witnessLevelIdentity`。失败时没有发布的候选，官方导入、运行与跨局持久性均待实测。
 
 在本地可信工作区用普通 CLI 调用。
 
@@ -238,9 +238,9 @@ MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_build_nativ
 
 ## 从未注册副本构建原生存档
 
-`scene_create_native_save` 面向兼容的 CNRELWin7.2.0 未注册副本。工具使用固定版本的注册见证和玩家图见证，在内部依次复制启用的单槽单整数注册、按需添加界面按钮、分配并挂载玩家图、编译调用者源码。目标无需预先创建空玩家图。已占用的存档配置由工具拒绝，可在已有注册及空图槽上用 `scene_build_native_save_graph` 构建。
+`scene_create_native_save`（`src/scene/native-save-create.mjs`）面向兼容的 CNRELWin7.2.0 未注册副本。工具使用固定版本的注册见证和玩家图见证，在内部依次复制启用的单槽注册（支持传统单整数及 `RunSave { data: int[100] }`、`outerLength = 1..200`，同时保留目标既有信号定义与普通成就绑定）、按需添加界面按钮、分配并挂载玩家图、编译调用者源码。目标无需预先创建空玩家图。已占用的存档配置由工具拒绝，可在已有注册及空图槽上用 `scene_build_native_save_graph` 构建。
 
-为三个 GIL 分别提供 `mapPath`、文件的 `sourceSha256` 和内嵌 `levelIdentity`。`donor` 另附该 GIL 中已启用的 `templateId` 与其 `structId`。`witness` 另附含原生读写节点的 `graphId`。`member` 须与注册中的整数成员名一致。下面的 ID 对应离线验证所用的三个角色。
+为三个 GIL 分别提供 `mapPath`、文件的 `sourceSha256` 和内嵌 `levelIdentity`。`donor` 另附该 GIL 中已启用的 `templateId` 与其 `structId`。`witness` 另附含原生读写节点的 `graphId`。`member` 须与注册中的成员名一致。下面的 ID 对应单整数离线验证所用的三个角色。
 
 ```json
 {
@@ -284,13 +284,54 @@ MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_create_nati
 
 成功回执中的 `achievementBindings.sourceSha256` 对应产物。`achievementBindingVerification` 含输入和输出哈希、实际节点及其序号，一键创建另报告内部图槽输入的 `stagedSourceSha256`。官方导入、运行、成就状态和跨局持久性仍需实测。省略 `achievementBindings` 时沿用原生构建的既有请求和回执。
 
+## 多行整数列表扩容、信号桥接合同与三态台账
+
+### Step 1 只读容量估算与锁定布局
+
+基于两份业务仓库的只读代码基线估算单玩家整局紧凑态整数需求：
+
+| 只读基线 | 未压缩规模（int 估算） | `int32` 紧凑打包规模 |
+| --- | --- | --- |
+| `FurinyaWorks/Slay-the-Heavens@develop`（`ae39d4f`，只读） | 房间边界 `1,064`（典型）/ `1,645`（严格） | `135–220`（固定 2-int/卡方案为 `165–300`） |
+| `Primostone-Battlegrounds/Super-Auto-Pets@develop`（`4286d9d`，只读） | Arena `488–628` / 8 席 `solo_room` `2,004–2,564` | Arena `36–56` / 8 席 `solo_room` `135–216` |
+
+两项目合集紧凑目标为 `N_max = 220–300` ints。据此锁定存储布局：单槽 `slotKey = '1_chip_1'` + 单成员结构体 `RunSave { data: int[100] }` + `outerLength = 5`，总逻辑容量 `L = 500` ints，严格处于编辑器单列表上限 `<= 100`、运行期列表上限 `<= 1000` 及外层长度上限 `<= 200` 之内。
+
+### 信号桥接合同（`src/scene/native-save-bridge.mjs`）
+
+- 规范 `SaveBridgeContract` 定义 5 条信号：`NS_SAVE_REQ`、`NS_LOAD_REQ`、`NS_CLEAR_REQ`（客户端→服务端）及 `NS_SAVE_ACK`、`NS_LOAD_ACK`（服务端→客户端）。
+- 状态码常量 `SAVE_BRIDGE_STATUS`：`OK_DATA = 1`、`OK_EMPTY = 2`、`ERR_REJECTED = 3`、`ERR_READ_FAILED = 4`。显式区分正常空档（`OK_EMPTY`）与读回失败/校验异常（`ERR_READ_FAILED`）。
+- 跨端防溢出有符号 32 位整数校验和 `computeSaveChecksum`：`MOD = 1000003`、`BASE = 131`，在 JS、Lua 5.3+ 与 Genshin-TS 服务端节点图之间完全同算。
+- 提供 `generateSaveBridgeServerTs`（服务端 TS 节点图源码生成）、`generateSaveBridgeLua`（经 `luaparse` 语法校验的 Lua 客户端桥）与 `createSaveBridgeVerifier`（离线 DoD-4 合同验证器，显式返回 `runtimeVerified: false`，不替代国服 7.2 实机运行）。
+
+### 三态台账
+
+- **已打通（仅限离线配置读写、编译、静态读回与单元测试验证）**
+  - `src/scene/save-config.mjs`：导出 `nativeSaveSlotKey = '1_chip_1'` 作为唯一槽键 SSOT；暴露 `slotKey` 与 `totalIntCapacity`；同时支持传统单整数（`typeId = 3`，`outerLength ∈ [1, 2]`）与单整数列表（`typeId = 8`，`1 <= innerLength <= 100`，`1 <= outerLength <= 200`）。
+  - `src/scene/native-save-registration.mjs`、`src/scene/native-save-create.mjs`、`src/scene/native-save-cross-level.mjs`：扩展至 `RunSave { data: int[100] }`（`outerLength = 1..200`）；注册复制时保留目标既有信号定义（`f10.f5`/`f10.f2`）并避免 ID 冲突；传统单整数与普通成就绑定保持原行为。
+  - `src/scene/native-save-graph.mjs`：整图复制对原生存档 `Get(50)`/`Set(22)` 节点严格校验引脚 `3:1 === '1_chip_1'`（拒绝错绑为 `structure.name` 的见证且不做隐式改绑；普通自定义变量零误报）。
+  - `src/scene/native-save-build.mjs`、`src/core.mjs`、`src/adapter.mjs`：将产出原生存档 `Get(50)`/`Set(22)` 引脚 `3:1` 统一重绑至 `'1_chip_1'`（兼容旧 `structure.name` 见证）；支持多行 `int_list`（`dict<'int', 'int_list'>` 占位）与空列表 `clear()`；仅白名单放行目标已注册的 `monitor_signal` / `send_signal` / `clientScript`（`kind = 22001`）；执行 `signalDeclarationFaults` 校验并将 `monitor_signal` 纳入 `NATIVE_SAVE_BUILD_UNGUARDED_READ` 受保护读取 BFS。
+  - `src/scene/native-save-bridge.mjs`：规范 `SaveBridgeContract`、`SAVE_BRIDGE_STATUS`、防溢出校验和、服务端 TS 生成器、`luaparse` 校验 Lua 客户端桥与离线 DoD-4 合同验证器（`runtimeVerified: false`）。
+- **待验证（必须经国服 7.2 官方编辑器 / 实机试玩取证，禁止以离线单测推断成功）**
+  - 国服 7.2 官方编辑器面板对 `RunSave { data: int[100] } × outerLength = 5` 的真实数据量读数（需确认 `<= 10000`，依赖官方 CN 7.2 donor + witness `.gil`）。
+  - 基于官方 CN 7.2 `RunSave { data: int[100] }` donor + witness `.gil` 生成正式可下载实验 `.gil`。
+  - 国服 7.2 编辑器三会话无结算实机运行闭环（开启「下次试玩自动填充保存数据」：会话 1 满载 500 int 写入 + ACK + 中途退出 → 会话 2 逐元素比对一致 + `clear()` + ACK + 中途退出 → 会话 3 显式返回 `OK_EMPTY` 且与 `ERR_READ_FAILED` / 继承失败明确区分，外加实机 DoD-4 错误请求不覆盖旧档测试）。
+  - 单信号 `AddIntList` 传输 500 int 的实机运行期上限（确认单包可行或需最小分片传输）。
+  - 异常断线 / 强杀持久性及正式发布后的线上持久性（明确不在本里程碑范围内，保持 `待验证`）。
+- **尚未实现**
+  - 脱离官方 donor/witness 从零生成 `f10.f2` 节点定义与 `f7` 相关表项。
+  - 多槽模板与多成员复杂结构体的写入及编译。
+  - 面板「数据量」的通用计量公式。
+
 ## 回归
 
 ```sh
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-config.test.mjs
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-graph.test.mjs
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-build.test.mjs
+MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-int-list.test.mjs
+MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-signal-bridge.test.mjs
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/host/native-save-create.test.mjs
 ```
 
-覆盖官方负对照、独立合成正例、错误 GIL 种类、镜像/计数冲突、重复 ID、缺失注册与节点定义、错误节点引脚、不可解码节点、模板区指纹、未知模板布局、结构体与成员身份冲突、声明违规及源文件字节保全。合成夹具只提供离线格式覆盖。`npm run test:host` 包含同一声明在 MCP 和薄 CLI 上的读回比对。
+覆盖官方负对照、独立合成正例、错误 GIL 种类、镜像/计数冲突、重复 ID、缺失注册与节点定义、错误节点引脚（含 `3:1 === '1_chip_1'` 严格核验）、不可解码节点、模板区指纹、未知模板布局、结构体与成员身份冲突、声明违规、单槽 `int[]`（`RunSave { data: int[100] }`）多行读写与 `clear()`、信号白名单与 `monitor_signal` 守卫读取、防溢出校验和、`luaparse` Lua 客户端校验、离线 DoD-4 合同及源文件字节保全。合成夹具与离线验证器（`runtimeVerified: false`）只提供离线格式与合同覆盖，不证明国服 7.2 实机导入或运行结果。`npm run test:host` 包含同一声明在 MCP 和薄 CLI 上的读回比对。
