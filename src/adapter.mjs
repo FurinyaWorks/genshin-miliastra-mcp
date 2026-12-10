@@ -6,7 +6,7 @@ import { parseMessage, readUint32BE } from 'genshin-ts/injector/binary';
 import { buildNodeGraphFieldIndex, isNodeGraphEmptyForInjection, loadGiaGraph } from 'genshin-ts/injector/node_graph';
 import { loadGiaProto } from 'genshin-ts/injector/proto';
 import { createInjector } from 'genshin-ts/injector/index';
-import { buildSignalNodeIdMapFromFields } from 'genshin-ts/injector/signal_nodes';
+import { buildSignalNodeIdMapFromFields, hasSignalNodePlaceholders, patchSignalNodeIdsFromMap } from 'genshin-ts/injector/signal_nodes';
 import { inspectEntities } from './scene/inspect.mjs';
 import { inspectBattleConfigurations } from './scene/battle-config.mjs';
 import { inspectUIConfigurations } from './scene/ui-config.mjs';
@@ -108,6 +108,18 @@ export function toClientScriptSignals(gilBytes,giaBytes){
   const payload=Buffer.from(rootMessage.encode(root).finish()),header=Buffer.from(giaBytes.subarray(0,20));
   header.writeUInt32BE(payload.length+20,0);header.writeUInt32BE(payload.length,16);
   return Buffer.concat([header,payload,giaBytes.subarray(-4)]);
+}
+export function patchGiaSignals(gilBytes,giaBytes){
+  const patched=toClientScriptSignals(gilBytes,giaBytes);
+  const {rootMessage}=loadGiaProto(),root=rootMessage.decode(patched.subarray(20,patched.length-4)),graph=root?.graph?.graph?.inner?.graph;
+  if(!graph||!hasSignalNodePlaceholders(graph))return patched;
+  const payload=gilBytes.subarray(20,gilBytes.length-4),found=[];
+  parseMessage(payload,0,payload.length,0,0,0,0,0,0,0,found);
+  const signalMap=buildSignalNodeIdMapFromFields(payload,found);
+  patchSignalNodeIdsFromMap(graph,signalMap);
+  const encoded=Buffer.from(rootMessage.encode(root).finish()),header=Buffer.from(patched.subarray(0,20));
+  header.writeUInt32BE(encoded.length+20,0);header.writeUInt32BE(encoded.length,16);
+  return Buffer.concat([header,encoded,patched.subarray(-4)]);
 }
 function listedSignals(gilBytes){const payload=gilBytes.subarray(20,-4),found=[];parseMessage(payload,0,payload.length,0,0,0,0,0,0,0,found);return [...buildSignalNodeIdMapFromFields(payload,found).keys()];}
 export function inject(bytes, giaBytes, targetId) {

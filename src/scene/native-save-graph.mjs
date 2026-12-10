@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import {z} from 'zod';
 import {fail, sha} from '../adapter.mjs';
 import {publishVerifiedSaveCopy} from './save-copy.mjs';
-import {inspectSaveConfigBytes} from './save-config.mjs';
+import {inspectSaveConfigBytes, nativeSaveSlotKey} from './save-config.mjs';
 import {container, field, fields, one, replace, wrap} from './wire.mjs';
 
 const version = 'CNRELWin7.2.0';
@@ -139,7 +139,30 @@ function playerTemplateOf(payload, graphId) {
   return matches[0];
 }
 
-function verifyNativeContext(target, witnessGraph, mapPath, graphId) {
+function isPinIndex(pin, kind, index) {
+  const parts = messages(pin, 1);
+  if (parts.length !== 1) return false;
+  const idx = fields(parts[0]);
+  const kindPart = idx.find(part => part.id === 1 && part.wire === 0);
+  const indexPart = idx.find(part => part.id === 2 && part.wire === 0);
+  return kindPart?.value === BigInt(kind) && (indexPart?.value ?? 0n) === BigInt(index);
+}
+
+function isNativeSaveVarNode(node, structId, verifiedAffiliations) {
+  const generic = messages(node, 2);
+  if (generic.length !== 1) return false;
+  const family = one(generic[0], 5, 0);
+  if (family !== 50n && family !== 22n) return false;
+  if (messages(node, 3).length > 0) return false;
+  const usages = messages(node, 10);
+  if (!usages.length) return false;
+  const matchesStruct = usages.some(usage =>
+    verifiedAffiliations.some(info => usage.equals(info)) &&
+    one(one(usage, 100), 1, 0) === BigInt(structId));
+  return matchesStruct && messages(node, 4).some(pin => hasNumber(pin, 4, 26n));
+}
+
+function verifyNativeContext(target, witnessGraph, mapPath, graphId, {allowLegacySlotAlias = false} = {}) {
   try {
     const config = inspectSaveConfigBytes(mapPath, target.bytes);
     const template = config.templates[0], entry = template?.entries?.[0];
@@ -151,16 +174,31 @@ function verifyNativeContext(target, witnessGraph, mapPath, graphId) {
         !['assemble', 'split', 'modify'].every(role => roles?.[role]?.length === 1)) {
       throw new Error('Expected a known enabled template, one bound registered slot and server structure definitions.');
     }
+    const slotKey = template.slotKey ?? nativeSaveSlotKey;
     const playerTemplateId = playerTemplateOf(target.payload, graphId);
     const affiliations = messages(witnessGraph, 7);
     if (!affiliations.length) throw new Error('The witness graph has no native affiliations.');
     const nodes = messages(witnessGraph, 3);
+    const verifiedAffiliations = [];
     for (const affiliation of affiliations) {
       const info = one(affiliation, 1), source = one(info, 1);
       if (one(one(info, 100), 1, 0) !== BigInt(entry.structId) || !one(affiliation, 3).length ||
           !nodes.some(node => messages(node, 10).some(usage => usage.equals(info)) &&
             one(node, 2).equals(source) && messages(node, 4).some(pin => hasNumber(pin, 4, 26n)))) {
         throw new Error('The witness affiliation is not tied to an observed native structure-list node.');
+      }
+      verifiedAffiliations.push(info);
+    }
+    const allowedSlotNames = allowLegacySlotAlias ? new Set([slotKey, structure.name]) : new Set([slotKey]);
+    for (const node of nodes) {
+      if (!isNativeSaveVarNode(node, entry.structId, verifiedAffiliations)) continue;
+      const namePins = messages(node, 4).filter(pin => isPinIndex(pin, 3, 1));
+      if (namePins.length !== 1 || !hasNumber(namePins[0], 4, 6n) || messages(namePins[0], 5).length > 0) {
+        throw new Error('Native save Get/Set node must bind pin 3:1 to an unconnected string slot key.');
+      }
+      const boundKey = utf8.decode(one(one(one(namePins[0], 3), 105), 1));
+      if (!allowedSlotNames.has(boundKey)) {
+        throw new Error(`Native save Get/Set pin 3:1 is bound to "${boundKey}" instead of confirmed slot key "${slotKey}".`);
       }
     }
     return {templateId: template.templateId, structId: entry.structId, playerTemplateId};

@@ -1,6 +1,6 @@
 # 原生存档与成就接入合同
 
-本页用于独立实验关卡的证据交接，并记录 TASK-53、TASK-45 的项目接入条件。工具链已能在兼容的国服 `CNRELWin7.2.0` 副本复用官方注册的单槽、单整数存档模板，挂载玩家图并编译调用方的存档读写与普通成就节点。历史官方导入、运行和玩家端观察仍按原候选记录。任意结构或成员的新建与迁移、容量计量公式和跨实例存档恢复仍待取证。[局内存档离线读回](../native-save-config.zh-CN.md) · [成就配置](achievement-configuration.zh-CN.md)
+本页用于独立实验关卡的证据交接，并记录 TASK-53、TASK-45 的项目接入条件。工具链已能在兼容的国服 `CNRELWin7.2.0` 副本复用官方注册的单槽（固定槽键 `slotKey = '1_chip_1'`）单整数或单整数列表（如 `RunSave { data: int[100] }`，`outerLength = 1..200`）存档模板，保留目标既有信号定义，挂载玩家图并编译调用方的多行存档读写、`clear()`、信号桥接与普通成就节点。历史官方导入、运行和玩家端观察仍按原候选记录。`RunSave { data: int[100] } × 5` 官方编辑器面板数据量、实机三会话无结算闭环、任意结构或成员的新建与迁移、容量计量公式和跨实例存档恢复仍待取证或尚未实现。[局内存档离线读回](../native-save-config.zh-CN.md) · [成就配置](achievement-configuration.zh-CN.md)
 
 ## 离线工具与输入合同
 
@@ -8,11 +8,12 @@
 
 | 入口 | 用途及边界 |
 | --- | --- |
-| `scene_inspect_save_config`、`scene_validate_save_config` | 用 `mapPath` 读回文件，校验传 `expected`。可读字段用于核对结构、成员、真实注册、模板和槽。声明匹配、结构配置上限和容量是三个独立结果。 |
-| `scene_apply_save_config`、`scene_compare_native_save_upgrade` | 国服 7.2 的更新传 `mapPath`、`mapping: {sourceSha256, levelIdentity}` 和 `template` 内的现有 `templateId`，按需附 `enabled` 或 `entry: {structId, outerLength}`。支持开关、未指派槽的首次绑定、已见长度 `1` 和 `2` 间调整。升级比较接收 `previous`、`candidate` 各自的 `{mapPath, sourceSha256}` 和共用内嵌 `levelIdentity`。缩短有已知风险，已见 `1` 扩至 `2` 的旧档表现仍未知。 |
-| `scene_create_native_save` | 从兼容的未注册国服 7.2 目标出发。`target`、`donor`、`witness` 各传 `{mapPath, sourceSha256, levelIdentity}`。`donor` 另传 `templateId`、`structId`，`witness` 另传 `graphId`。传 `member`、`playerGraph: {name, code}`，可选 `button: {name, key, position}`。工具复用已注册模板，分配并挂载服务器玩家图，编译成功并读回后发布一个副本。 |
-| `scene_copy_native_save_registration` → `scene_add_graph` → `scene_build_native_save_graph` | 分步操作。注册复制使用同一组目标、供体和配置 ID。空图用 `attachToPrefab: "player"` 挂载。构图传当前 `mapPath`、`sourceSha256`、目标内嵌 `levelIdentity`、空槽 `graphId`、见证 `witnessMapPath`、`witnessSha256`、`witnessGraphId`、`code`、`binding: {templateId, structId, member}` 和 `protocol: "native-save-v1"`。跨关卡时显式传对应的 `witnessLevelIdentity`，并通过注册及关联引用核对。 |
-| `scene_copy_native_save_graph` | 同一关卡内复用官方玩家图的完整原始载荷。传 `mapPath`、`witnessMapPath`、`sourceSha256`、`witnessSha256`、共用内嵌 `levelIdentity` 和共用 `graphId`。图槽、名称、玩家挂载、注册和其余关卡上下文须匹配。 |
+| `scene_inspect_save_config`、`scene_validate_save_config`（`src/scene/save-config.mjs`） | 用 `mapPath` 读回文件，校验传 `expected`。导出 `nativeSaveSlotKey = '1_chip_1'` 作为 SSOT，暴露 `slotKey` 与 `totalIntCapacity`，同时支持传统单整数（`typeId = 3`，`outerLength ∈ [1, 2]`）与单整数列表（`typeId = 8`，`1 <= innerLength <= 100`，`1 <= outerLength <= 200`）。声明匹配、结构配置上限和容量是三个独立结果。 |
+| `scene_apply_save_config`、`scene_compare_native_save_upgrade` | 国服 7.2 的更新传 `mapPath`、`mapping: {sourceSha256, levelIdentity}` 和 `template` 内的现有 `templateId`，按需附 `enabled` 或 `entry: {structId, outerLength}`。支持开关、未指派槽首次绑定，以及传统单整数（`outerLength ∈ [1, 2]`）与单整数列表（`1 <= innerLength <= 100`，`1 <= outerLength <= 200`）长度调整。升级比较接收 `previous`、`candidate` 各自的 `{mapPath, sourceSha256}` 和共用内嵌 `levelIdentity`。缩短有已知风险，扩容后的旧档表现仍未知。 |
+| `scene_create_native_save`（`src/scene/native-save-create.mjs`） | 从兼容的未注册国服 7.2 目标出发。`target`、`donor`、`witness` 各传 `{mapPath, sourceSha256, levelIdentity}`。`donor` 另传 `templateId`、`structId`，`witness` 另传 `graphId`。传 `member`、`playerGraph: {name, code}`，可选 `button: {name, key, position}`。已扩展支持单整数与 `RunSave { data: int[100] }`（`outerLength = 1..200`），保留目标既有信号定义与普通成就绑定，分配并挂载服务器玩家图，编译成功并读回后发布一个副本。 |
+| `scene_copy_native_save_registration` → `scene_add_graph` → `scene_build_native_save_graph`（`native-save-registration.mjs` / `native-save-cross-level.mjs` / `native-save-build.mjs` / `core.mjs` / `adapter.mjs`） | 分步操作。注册复制支持单整数与 `RunSave { data: int[100] }`（`outerLength = 1..200`），保留目标既有 `f10.f5`/`f10.f2` 信号定义并避免 ID 冲突。空图用 `attachToPrefab: "player"` 挂载。构图将产出原生存档 `Get(50)`/`Set(22)` 引脚 `3:1` 重绑为 `'1_chip_1'`（兼容旧 `structure.name` 见证），支持多行 `int_list`（`dict<'int', 'int_list'>` 占位）与空列表 `clear()`，仅白名单放行目标已注册的 `monitor_signal` / `send_signal` / `clientScript`（`kind = 22001`），执行 `signalDeclarationFaults` 校验并将 `monitor_signal` 纳入 `NATIVE_SAVE_BUILD_UNGUARDED_READ` 受保护读取 BFS。跨关卡显式传 `witnessLevelIdentity`。 |
+| `scene_copy_native_save_graph`（`src/scene/native-save-graph.mjs`） | 同一关卡内复用官方玩家图的完整原始载荷。传 `mapPath`、`witnessMapPath`、`sourceSha256`、`witnessSha256`、共用内嵌 `levelIdentity` 和共用 `graphId`。对真正原生存档 `Get(50)`/`Set(22)` 节点严格校验引脚 `3:1 === '1_chip_1'`，拒绝错绑 `structure.name` 的见证且不做隐式改绑（普通自定义变量零误报）。 |
+| `src/scene/native-save-bridge.mjs`（离线桥接合同与验证器） | 提供规范 `SaveBridgeContract`（`NS_SAVE_REQ`、`NS_LOAD_REQ`、`NS_CLEAR_REQ`、`NS_SAVE_ACK`、`NS_LOAD_ACK`）、`SAVE_BRIDGE_STATUS`（`OK_DATA=1`、`OK_EMPTY=2`、`ERR_REJECTED=3`、`ERR_READ_FAILED=4`）、跨端防溢出 int32 校验和（`MOD = 1000003`、`BASE = 131`）、服务端 TS 生成器、`luaparse` 校验的 Lua 客户端桥及离线 DoD-4 合同验证器（`runtimeVerified: false`）。 |
 | `scene_inspect_achievements`、`scene_apply_achievements`、`scene_copy_issued_achievements`、`scene_copy_achievement_activation` | 先读回已有普通成就真实序号。国服 7.1 和 7.2 支持修改已有普通名称和计数门槛，7.2 也支持描述。复制官方已登记条目和开启成就总开关均使用国服 7.2 同关卡的受控前后见证。总开关开启时保持房间结算关闭。序号自动分配、房间结算开关写入、稀有度写入及极致配置仍待取证。 |
 | `write_graphs`、`scene_build_native_save_graph`、`scene_create_native_save` 的可选 `achievementBindings` | 绑定限国服 7.2 的已有普通序号。普通图使用 `write_graphs`。同图含原生存档节点时使用原生构图入口。只有实际编译产物与 GIL 读回的成就针脚通过匹配才发布。 |
 
@@ -21,7 +22,7 @@
 ## 两个项目的最小联合接入
 
 1. 从兼容的国服 7.2 空白实验关卡开始，保持原生存档模板尚未注册。联合试验需要本关卡已有一条普通成就。若还没有业务所需条目，先在官方编辑器的实验关卡登记，确认开关与结算设置，保存并取副本。用 `scene_inspect_save_config` 确认未注册，用 `scene_inspect_achievements` 读回真实序号、内嵌关卡 ID 和 SHA-256。两个读取请求都传 `{"mapPath":"<实验副本.gil>"}`。
-2. 创建 `create.json`。按工具合同固定 `target`、`donor`、`witness` 的路径、哈希和关卡 ID，并补上供体模板／结构 ID、见证图 ID、供体成员名、玩家图源码及 `testCopyConfirmed: true`。源码先判空再读单行整数，以同一玩家为作用对象。将本关卡的普通成就以业务键绑定到 `achievementBindings`，使用目标副本的文件身份。用已经复现过的[一键和分步 MCP 路径](#同图存档与普通成就的一键离线候选)核对调用顺序。[请求样例](../native-save-config.zh-CN.md#从未注册副本构建原生存档)
+2. 创建 `create.json`。按工具合同固定 `target`、`donor`、`witness` 的路径、哈希和关卡 ID，并补上供体模板／结构 ID、见证图 ID、供体成员名、玩家图源码及 `testCopyConfirmed: true`。源码先判空再读单行整数（或多行 `int_list`），以同一玩家为作用对象。将本关卡的普通成就以业务键绑定到 `achievementBindings`，使用目标副本的文件身份。用已经复现过的[一键和分步 MCP 路径](#同图存档与普通成就的一键离线候选)核对调用顺序。[请求样例](../native-save-config.zh-CN.md#从未注册副本构建原生存档)
 3. 从仓库根目录运行以下命令。创建成功后，将 `inspect-output.json` 的 `mapPath` 填成回执的输出路径，用两个检查入口回读模板、结构和成就。记录 `outputSha256`、关卡 ID、玩家图 ID 与成就序号，并用[候选验收清单](achievement-configuration.zh-CN.md#验收带玩家图的普通成就候选)核对总开关、登记条目及实际挂载的玩家图。官方导入、首次保存和重开按[同一候选证据](#按同一候选记录证据)采集，之后以同一玩家运行 A 局写入、结算，B 局进入新实例先读并保持只读。
 
 ```powershell
@@ -33,8 +34,26 @@ node scripts/dev/mcp_cli.mjs call scene_inspect_achievements inspect-output.json
 
 | 项目 | 实验适配和后续验收 |
 | --- | --- |
-| 《杀戮原塔2》 | 用单整数验证玩家读写，并从正式胜利分支验证一次普通成就触发。完整续玩仍按 TASK-53 单独验证 Run 身份、牌 UID 与升级、遗物计数、随机状态及旧档。 |
-| 《小动物自走棋》 | 先用独立实验局的权威终局结果触发一次普通成就，用单整数验证同一玩家跨实例读取。联机验收核对宿主只提交一次终局，界面回放、快进和重播只消费战斗事件。阵容、商店、冻结和随机状态的完整持久化需独立的结构及升级见证。 |
+| 《杀戮原塔2》 | Step 1 只读基线（`FurinyaWorks/Slay-the-Heavens@develop` `ae39d4f`）估算紧凑打包为 `135–220` ints（固定 2-int/卡方案 `165–300` ints），已纳入下方锁定的 `RunSave { data: int[100] } × 5`（`L = 500`）方案；完整续玩仍需按 TASK-53 单独实测官方编辑器面板数据量、三会话闭环、Run 身份、牌 UID 与升级、遗物计数、随机状态及旧档升级。 |
+| 《小动物自走棋》 | Step 1 只读基线（`Primostone-Battlegrounds/Super-Auto-Pets@develop` `4286d9d`）估算紧凑打包为 Arena `36–56` ints / 8 席 `solo_room` `135–216` ints，同样落入 `RunSave { data: int[100] } × 5`（`L = 500`）容量目标内。联机验收核对宿主只提交一次终局，界面回放、快进和重播只消费战斗事件；完整实机持久化与升级仍需独立官方见证与实测。 |
+
+## 单槽整数列表扩容、桥接合同与三态台账
+
+### Step 1 只读容量估算与锁定存储布局
+
+- **`FurinyaWorks/Slay-the-Heavens@develop`（`ae39d4f`，只读）**：未压缩房间边界 `1,064`（典型）/ `1,645`（严格）；`int32` 紧凑打包 `135–220`（固定 2-int/卡方案 `165–300`）。
+- **`Primostone-Battlegrounds/Super-Auto-Pets@develop`（`4286d9d`，只读）**：未压缩 Arena `488–628` / 8 席 `solo_room` `2,004–2,564`；`int32` 紧凑打包 Arena `36–56` / 8 席 `solo_room` `135–216`。
+- **合集紧凑目标与锁定布局**：合集目标 `N_max = 220–300` ints。锁定单槽 `slotKey = '1_chip_1'` + `RunSave { data: int[100] }` + `outerLength = 5`，总逻辑容量 `L = 500` ints，严格处于编辑器单列表限制 `<= 100`、运行期列表限制 `<= 1000` 及外层长度限制 `<= 200` 之内。
+
+### 严格三态台账（已打通 / 待验证 / 尚未实现）
+
+| 状态 | 范围与证据边界 |
+| --- | --- |
+| **已打通（仅限离线配置读写、编译、静态读回与单测验证）** | ① `src/scene/save-config.mjs`：导出 `nativeSaveSlotKey = '1_chip_1'` SSOT，暴露 `slotKey` 与 `totalIntCapacity`，同时支持单整数（`typeId = 3`，`outerLength ∈ [1, 2]`）与单 `int[]`（`typeId = 8`，`1 <= innerLength <= 100`，`1 <= outerLength <= 200`）。<br>② `src/scene/native-save-registration.mjs`、`src/scene/native-save-create.mjs`、`src/scene/native-save-cross-level.mjs`：扩展至 `RunSave { data: int[100] }`（`outerLength = 1..200`）；注册复制期间保留目标既有信号（`f10.f5`/`f10.f2`）且无 ID 冲突；单整数与普通成就绑定保持兼容。<br>③ `src/scene/native-save-graph.mjs`：整图复制严格核验原生存档 `Get(50)`/`Set(22)` 节点引脚 `3:1 === '1_chip_1'`（拒绝错绑 `structure.name` 的见证且不做隐式改绑；普通自定义变量零误报）。<br>④ `src/scene/native-save-build.mjs`、`src/core.mjs`、`src/adapter.mjs`：产出原生存档 `Get(50)`/`Set(22)` 引脚 `3:1` 重绑为 `'1_chip_1'`（兼容旧 `structure.name` 见证）；支持多行 `int_list`（`dict<'int', 'int_list'>` 占位）与空列表 `clear()`；仅白名单放行目标已注册的 `monitor_signal` / `send_signal` / `clientScript`（`kind = 22001`）；强制 `signalDeclarationFaults` 校验并将 `monitor_signal` 纳入 `NATIVE_SAVE_BUILD_UNGUARDED_READ` 受保护读取 BFS。<br>⑤ `src/scene/native-save-bridge.mjs`：规范 `SaveBridgeContract`（`NS_SAVE_REQ`、`NS_LOAD_REQ`、`NS_CLEAR_REQ`、`NS_SAVE_ACK`、`NS_LOAD_ACK`）、`SAVE_BRIDGE_STATUS`（`OK_DATA=1`、`OK_EMPTY=2`、`ERR_REJECTED=3`、`ERR_READ_FAILED=4`）、防溢出 int32 校验和（`MOD = 1000003`、`BASE = 131`）、服务端 TS 生成器、`luaparse` 校验的 Lua 客户端桥及离线 DoD-4 合同验证器（显式标注 `runtimeVerified: false`）。 |
+| **待验证（必须经国服 7.2 官方编辑器 / 实机试玩取证，绝不以离线测试替代）** | ① `RunSave { data: int[100] } × outerLength = 5` 在国服 7.2 官方编辑器面板中的真实数据量读数（需验证 `<= 10000`，依赖官方 CN 7.2 donor + witness `.gil`）。<br>② 基于官方 CN 7.2 `RunSave { data: int[100] }` donor + witness `.gil` 生成正式可下载实验 `.gil`。<br>③ 国服 7.2 编辑器三会话无结算实时运行闭环（开启「下次试玩自动填充保存数据」：会话 1 满载 500 int 写入 + ACK + 中途退出 → 会话 2 逐元素比对一致 + `clear()` + ACK + 中途退出 → 会话 3 显式 `OK_EMPTY` 且与 `ERR_READ_FAILED` / 继承失败明确区分，并完成实机 DoD-4 错误请求不覆盖旧档验证）。<br>④ 单信号 `AddIntList` 传输 500 int 的实机运行期上限（确认单包可行或需最小分片传输）。<br>⑤ 异常断线 / 强杀持久性及正式发布线上持久性（明确不在本里程碑范围内，保持 `待验证`）。 |
+| **尚未实现** | ① 脱离官方 donor/witness 从零生成 `f10.f2` / `f7` 结构体节点定义与注册表项。<br>② 多槽模板与多成员复杂结构体的配置写入与玩家图编译。<br>③ 官方面板「数据量」通用计量公式。 |
+
+> **云端协议合成实验包备注（不改变上述三态分类）**：仓库已新增离线构建脚本 `scripts/build-native-save-experiment-gil.mjs` 及交付工作流 `.github/workflows/native-save-experiment-gil.yml`，基于官方基线 `tests/fixtures/editor-2026-11-18-terrain-sample.gil` 在云端按协议合成可下载实验包 `native-save-int-list-5x100-experiment.gil`（附 `manifest.json`、`SHA256SUMS`、`RUNBOOK.md` 并完成离线读回与 Actions 回读哈希核验）。该产物显式标注 `runtimeVerified: false`，其国服 7.2 官方编辑器导入、面板数据量读数与三会话无结算实机试玩闭环仍严格保持在 **待验证**。
 
 ## 按同一候选记录证据
 
