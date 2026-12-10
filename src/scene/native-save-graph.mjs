@@ -35,6 +35,22 @@ function hasNumber(bytes, id, value) {
   return match.length === 1 && match[0].wire === 0 && match[0].value === value;
 }
 
+export function nativeSaveVariableName(node) {
+  const matches = messages(node, 4).filter(pin => messages(pin, 1)
+    .some(index => hasNumber(index, 1, 3n) && hasNumber(index, 2, 1n)));
+  if (matches.length !== 1 || !hasNumber(matches[0], 4, 6n) || messages(matches[0], 5).length) {
+    throw new Error('Expected one fixed native variable-name pin.');
+  }
+  const [pin] = matches;
+  one(pin, 1);
+  const base = one(pin, 3), value = one(base, 105);
+  if (!hasNumber(base, 1, 5n)) throw new Error('Expected a native variable-name string.');
+  const name = utf8.decode(one(value, 1));
+  return {name, withName(next) {
+    return replace(pin, 3, 2, replace(base, 105, 2, replace(value, 1, 2, Buffer.from(next))));
+  }};
+}
+
 function readLevel(bytes) {
   const payload = container(bytes);
   if (bytes.readUInt32BE(4) !== 1 || bytes.readUInt32BE(12) !== 2 ||
@@ -139,15 +155,13 @@ function playerTemplateOf(payload, graphId) {
   return matches[0];
 }
 
-function verifyNativeContext(target, witnessGraph, mapPath, graphId) {
+function verifyNativeContext(target, witnessGraph, mapPath, graphId, {checkVariableNames = false} = {}) {
   try {
     const config = inspectSaveConfigBytes(mapPath, target.bytes);
-    const template = config.templates[0], entry = template?.entries?.[0];
-    const structure = config.structures.find(row => row.structId === entry?.structId);
+    const {nativeSaveSlot} = config;
+    const structure = config.structures.find(row => row.structId === nativeSaveSlot?.structId);
     const roles = structure?.nodeReferencesByGraphType[20000];
-    if (config.issues.length || config.templateStatus !== 'observed' || config.structureStatus !== 'observed' ||
-        config.templates.length !== 1 || template.libraryRegistered !== true || template.enabled !== true ||
-        template.entries?.length !== 1 || structure?.libraryRegistered !== true ||
+    if (!nativeSaveSlot || structure?.libraryRegistered !== true ||
         !['assemble', 'split', 'modify'].every(role => roles?.[role]?.length === 1)) {
       throw new Error('Expected a known enabled template, one bound registered slot and server structure definitions.');
     }
@@ -157,13 +171,17 @@ function verifyNativeContext(target, witnessGraph, mapPath, graphId) {
     const nodes = messages(witnessGraph, 3);
     for (const affiliation of affiliations) {
       const info = one(affiliation, 1), source = one(info, 1);
-      if (one(one(info, 100), 1, 0) !== BigInt(entry.structId) || !one(affiliation, 3).length ||
-          !nodes.some(node => messages(node, 10).some(usage => usage.equals(info)) &&
-            one(node, 2).equals(source) && messages(node, 4).some(pin => hasNumber(pin, 4, 26n)))) {
+      const affiliated = nodes.filter(node => messages(node, 10).some(usage => usage.equals(info)) &&
+        one(node, 2).equals(source) && messages(node, 4).some(pin => hasNumber(pin, 4, 26n)));
+      if (one(one(info, 100), 1, 0) !== BigInt(nativeSaveSlot.structId) || !one(affiliation, 3).length || !affiliated.length) {
         throw new Error('The witness affiliation is not tied to an observed native structure-list node.');
       }
+      if (checkVariableNames && hasNumber(info, 2, 175n) && [22n, 50n].includes(one(source, 5, 0)) &&
+          affiliated.some(node => nativeSaveVariableName(node).name !== nativeSaveSlot.slotKey)) {
+        throw new Error('The native Get or Set witness must use the enabled slot key.');
+      }
     }
-    return {templateId: template.templateId, structId: entry.structId, playerTemplateId};
+    return {templateId: nativeSaveSlot.templateId, structId: nativeSaveSlot.structId, slotKey: nativeSaveSlot.slotKey, playerTemplateId};
   } catch (error) {
     fail('NATIVE_SAVE_GRAPH_UNSUPPORTED', 'Cannot verify the native graph registration and player binding.', {reason: error.message});
   }
@@ -187,7 +205,7 @@ export function copyNativeSaveGraph(args, workspace) {
   if (!sameContext(targetContext, witnessSlot.withGraph(empty))) {
     fail('NATIVE_SAVE_GRAPH_CONTEXT_MISMATCH', 'The target and witness level context differs outside the selected graph.');
   }
-  const binding = verifyNativeContext(target, witnessSlot.bytes, mapPath, graphId);
+  const binding = verifyNativeContext(target, witnessSlot.bytes, mapPath, graphId, {checkVariableNames: true});
   const candidate = wrap(target.bytes, targetSlot.withGraph(witnessSlot.bytes));
   const outputSha256 = sha(candidate), graphSha256 = sha(witnessSlot.bytes);
   return publishVerifiedSaveCopy({

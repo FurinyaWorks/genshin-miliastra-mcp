@@ -18,21 +18,23 @@ const text = (id, value) => field(id, 2, Buffer.from(value));
 const header = (klass, kind, id) => msg(1, num(1, klass), num(2, 20000), num(3, kind), num(5, id));
 const info = [header(10001, 22000, 50), num(2, 175), num(3, 1), msg(100, num(1, structId))];
 const opaque = Buffer.from([0xff, 0xfe, 0xfd]);
-const graph = (witness, name = 'Player Graph') => Buffer.concat([
+const namePin = name => msg(4, msg(1, num(1, 3), num(2, 1)), msg(3, num(1, 5), msg(105, text(1, name))), num(4, 6));
+const graph = (witness, name = 'Player Graph', {nativeKey = '1_chip_1', ordinaryKey} = {}) => Buffer.concat([
   header(10000, 21001, graphId), text(2, name),
   msg(3, num(1, 1), msg(8, num(1, 7), msg(100, num(1, 123)))),
   ...(witness ? [
-    msg(3, num(1, 2), field(2, 2, one(info[0], 1)), msg(4, num(4, 26), field(99, 2, opaque)), msg(10, ...info)),
+    msg(3, num(1, 2), field(2, 2, one(info[0], 1)), namePin(nativeKey), msg(4, num(4, 26), field(99, 2, opaque)), msg(10, ...info)),
+    ...(ordinaryKey ? [msg(3, num(1, 3), field(2, 2, one(info[0], 1)), namePin(ordinaryKey), msg(4, num(4, 8)))] : []),
     msg(7, msg(1, ...info), msg(2, num(1, 23)), field(3, 2, opaque)),
   ] : []),
 ]);
 
-function gil(witness, {enabled = true, name, mount = true, duplicate = false} = {}) {
+function gil(witness, {enabled = true, name, mount = true, duplicate = false, nativeKey, ordinaryKey, integerListStructure = false} = {}) {
   const sample = nativeSaveConfigFixture({
-    editorVersion: 'CNRELWin7.2.0', readableTemplate: true, integerStructure: true, boundTemplate: true, templateEnabled: enabled,
+    editorVersion: 'CNRELWin7.2.0', readableTemplate: true, integerStructure: true, integerListStructure, boundTemplate: true, templateEnabled: enabled,
   });
   const payload = container(sample);
-  const cell = field(1, 2, graph(witness, name));
+  const cell = field(1, 2, graph(witness, name, {nativeKey, ordinaryKey}));
   return wrap(sample, Buffer.concat([
     replace(payload, 10, 2, Buffer.concat([msg(1, cell, ...(duplicate ? [cell] : [])), one(payload, 10)])),
     msg(4, msg(1, num(1, 1086324737), num(2, 1000000),
@@ -128,4 +130,20 @@ test('matching raw context cannot hide an ambiguous second player graph binding'
     assert.deepEqual(fs.readFileSync(args.mapPath), target, name);
     assert.deepEqual(fs.readFileSync(args.witnessMapPath), witness, name);
   }
+});
+
+test('whole-graph copy rejects an incorrect native slot key without rebinding the witness', async t => {
+  const {call, workspace} = setup(t, gil(false), gil(true, {nativeKey: 'TestRow'}));
+  const result = await call();
+  assert.equal(result.structuredContent.error?.code, 'NATIVE_SAVE_GRAPH_UNSUPPORTED');
+  assert.equal(fs.existsSync(path.join(workspace, 'scenes')), false);
+});
+
+test('whole-graph copy preserves ordinary integer-list variables alongside native RunSave', async t => {
+  const options = {integerListStructure: true, ordinaryKey: 'RunSave'};
+  const {call} = setup(t, gil(false, options), gil(true, options));
+  const result = await call();
+  assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+  assert.equal(result.structuredContent.slotKey, '1_chip_1');
+  assert.equal(result.structuredContent.graphSha256, sha(graph(true, undefined, options)));
 });

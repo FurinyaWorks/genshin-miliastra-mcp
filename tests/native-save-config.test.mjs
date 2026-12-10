@@ -475,3 +475,34 @@ test('declaration limits, conflicting field names and invalid GILs fail explicit
   fs.writeFileSync(mapPath,wrongKind);
   assert.throws(()=>inspectSaveConfig({mapPath}),{code:'INVALID_GIL'});
 });
+
+test('a RunSave integer-list member binds the first slot and preserves the unknown platform inner limit', t => {
+  const options={editorVersion:'CNRELWin7.2.0',readableTemplate:true,integerListStructure:true,boundTemplate:true};
+  const {mapPath}=fixture(t,options);
+  const config=inspectSaveConfig({mapPath});
+  assert.deepEqual(config.templates[0].entries,[{structure:'RunSave',structId:1077936131,outerLength:1}]);
+  assert.deepEqual(config.nativeSaveSlot,{templateId:1073741825,structId:1077936131,slotKey:'1_chip_1',outerLength:1});
+  assert.deepEqual(config.structures[0].fields[0],{
+    memberId:1,name:'data',typeId:8,type:'整数列表',defaultStatus:'observed',default:[],innerLength:null,encodedDefaultLength:0,
+  });
+  for(const invalid of [{outerLength:2},{slotKey:'1_chip_2'},{templateEnabled:false}]){
+    assert.equal(inspectSaveConfig({mapPath:fixture(t,{...options,...invalid}).mapPath}).nativeSaveSlot,null);
+  }
+});
+
+test('save configuration can bind a registered RunSave but cannot expand its outer list', t => {
+  const {mapPath}=fixture(t,{editorVersion:'CNRELWin7.2.0',readableTemplate:true,integerListStructure:true});
+  const dir=path.dirname(mapPath);
+  const input=inspectSaveConfig({mapPath});
+  const args={mapPath,testCopyConfirmed:true,mapping:{
+    sourceSha256:input.evidence.fileSha256,levelIdentity:input.mapId,
+  },template:{templateId:1073741825,entry:{structId:1077936131}}};
+  assert.throws(()=>applySaveConfig({...args,template:{...args.template,entry:{structId:1077936131,outerLength:2}}},dir),{
+    code:'SAVE_CONFIG_STRUCTURE_UNSUPPORTED',
+  });
+  const result=applySaveConfig(args,dir);
+  assert.deepEqual(result.nativeSaveSlot,{
+    templateId:1073741825,structId:1077936131,slotKey:'1_chip_1',outerLength:1,
+  });
+  assert.equal(inspectSaveConfig({mapPath}).nativeSaveSlot,null);
+});

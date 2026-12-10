@@ -21,7 +21,7 @@ const composite = (type, index) => msg(3, num(1, 10000), num(2, 1), msg(110, num
   msg(2, num(1, type === 25 ? 10001 : 10002), msg(4, num(1, 1),
     msg(100, num(1, type), num(2, 1), msg(100, num(1, ids.structure)))), msg(type === 25 ? 108 : 109)),
   msg(5, num(4, 1))));
-const alias = msg(3, num(1, 5), msg(105, text(1, 'TestRow')));
+const alias = value => msg(3, num(1, 5), msg(105, text(1, value)));
 function schema(family, structId = ids.structure, scalarCollision = false) {
   const descriptors = {
     50: [[3, 0, 1], [3, 1, 6], [3, 2, 4], [4, 0, 26]],
@@ -47,15 +47,16 @@ function role(nodeId, family, ...ports) {
   return msg(3, num(1, nodeId), msg(2, h), msg(3, h), ...ports);
 }
 
-function witnessBody(ambiguous, badAffiliation, foreignId, scalarCollision, assembleWitnessEdge) {
+function witnessBody(ambiguous, badAffiliation, foreignId, scalarCollision, assembleWitnessEdge, integerListStructure) {
+  const variable = alias(integerListStructure ? '1_chip_1' : 'TestRow');
   const pairs = [
-    nativeFamily(91, 50, 175, 23, pin(3, 0, 1, link(90)), pin(3, 1, 6, alias), pin(4, 0, 26, composite(26, 22))),
+    nativeFamily(91, 50, 175, 23, pin(3, 0, 1, link(90)), pin(3, 1, 6, variable), pin(4, 0, 26, composite(26, 22))),
     nativeFamily(92, 142, 10, 79, pin(3, 0, 26, composite(26, 10), link(91))),
     nativeFamily(93, 128, 10, 73, pin(3, 0, 26, composite(26, 10), link(91)), pin(3, 1, 3, msg(3, num(1, 2), msg(102))),
       pin(4, 0, 25, composite(25, 10))),
     nativeFamily(95, 169, 10, 47, ...Array.from({length: 100}, (_, i) =>
       pin(3, i + 1, 25, composite(25, 10), ...(i === 0 ? [link(94)] : []))), pin(4, 0, 26, composite(26, 10))),
-    nativeFamily(96, 22, 175, 27, pin(3, 0, 1, link(90)), pin(3, 1, 6, alias), pin(3, 2, 26, composite(26, 22), link(95))),
+    nativeFamily(96, 22, 175, 27, pin(3, 0, 1, link(90)), pin(3, 1, 6, variable), pin(3, 2, 26, composite(26, 22), link(95))),
   ];
   if (badAffiliation) {
     pairs[0].aff = msg(7, replace(one(pairs[0].aff, 7), 3, 2, one(schema(50, ids.structure + 1), 3)));
@@ -69,17 +70,25 @@ function witnessBody(ambiguous, badAffiliation, foreignId, scalarCollision, asse
   }
   return Buffer.concat([msg(1, header(10000, 21001, ids.witness)), text(2, 'Synthetic Witness'),
     role(90, 71), ...pairs.map(({node}) => node),
-    role(94, ids.assemble, pin(3, 0, 3, msg(3, num(1, 2), msg(102, num(1, 101))),
+    role(94, ids.assemble, pin(3, 0, integerListStructure ? 8 : 3,
+      integerListStructure ? msg(3, num(1, 10002), msg(4, num(1, 1), msg(100, num(1, 8))), msg(109)) :
+        msg(3, num(1, 2), msg(102, num(1, 101))),
       ...(assembleWitnessEdge ? [link(9)] : []))),
     role(97, ids.split, pin(3, 0, 25, link(93))), ...pairs.map(({aff}) => aff),
     ...(ambiguous ? [nativeFamily(98, 50, 175, 23, pin(4, 0, 26, composite(26, 22))).node] : []),
   ]);
 }
 
+
+export function runSaveWitnessGraph(header, name) {
+  const body = witnessBody(false, false, undefined, false, false, true);
+  return replace(replace(body, 1, 2, header), 2, 2, name);
+}
+
 export function syntheticSaveBuild({ambiguous = false, badAffiliation = false, occupied = false, mounted = true,
-  completeRoles = false, foreignId, entityId, scalarCollision = false, assembleWitnessEdge = false} = {}) {
+  completeRoles = false, foreignId, entityId, scalarCollision = false, assembleWitnessEdge = false, integerListStructure = false} = {}) {
   const seed = nativeSaveConfigFixture({editorVersion: 'CNRELWin7.2.0', readableTemplate: true, integerStructure: true,
-    boundTemplate: true, templateEnabled: true});
+    boundTemplate: true, templateEnabled: true, integerListStructure});
   const root = container(seed);
   const augment = entry => {
     if (entry.id !== 2) return entry.raw;
@@ -87,8 +96,10 @@ export function syntheticSaveBuild({ambiguous = false, badAffiliation = false, o
     const roleId = Number(one(one(one(body, 4), 1), 5, 0));
     if (![ids.assemble, ids.split].includes(roleId)) return entry.raw;
     const input = roleId === ids.assemble;
-    const scalar = msg(input ? 102 : 103, text(1, 'value'), msg(3, ref(input ? 3 : 4)), msg(4, num(1, 2), num(3, 3), num(4, 3)));
-    return msg(2, msg(1, body, scalar));
+    const memberType = integerListStructure ? 8 : 3;
+    const member = msg(input ? 102 : 103, text(1, integerListStructure ? 'data' : 'value'),
+      msg(3, ref(input ? 3 : 4)), msg(4, num(1, 2), num(3, memberType), num(4, memberType)));
+    return msg(2, msg(1, body, member));
   };
   const base = fields(one(root, 10)).map(augment);
   const roles = base.map(bytes => fields(bytes)[0]).filter(part => part.id === 2).slice(0, 2);
@@ -105,12 +116,12 @@ export function syntheticSaveBuild({ambiguous = false, badAffiliation = false, o
   const player = msg(4, msg(1, num(1, ids.player), num(2, 1000000),
     msg(7, num(1, 3), msg(13, locator(ids.witness), ...(mounted ? [locator(ids.target)] : [])))));
   const payload = Buffer.concat([replace(root, 10, 2, Buffer.concat([library, msg(1, msg(1, empty)),
-    msg(1, msg(1, witnessBody(ambiguous, badAffiliation, foreignId, scalarCollision, assembleWitnessEdge)))])), player,
+    msg(1, msg(1, witnessBody(ambiguous, badAffiliation, foreignId, scalarCollision, assembleWitnessEdge, integerListStructure)))])), player,
     ...(entityId ? [msg(5, msg(1, num(1, entityId)))] : [])]);
   return wrap(seed, payload);
 }
 
-export function crossLevelSaveBuild({targetLength = 1, witnessLength = 2, ...witnessOptions} = {}) {
+export function crossLevelSaveBuild({targetLength = 1, witnessLength = 2, integerListStructure = false, ...witnessOptions} = {}) {
   const witnessLevelIdentity = String(Number(ids.level) + 1);
   const level = (bytes, id, length) => {
     const root = container(bytes), save = one(root, 31), record = one(save, 1), template = one(record, 2);
@@ -118,8 +129,8 @@ export function crossLevelSaveBuild({targetLength = 1, witnessLength = 2, ...wit
     const next = replace(save, 1, 2, replace(record, 2, 2, replace(template, 2, 2, slot)));
     return wrap(bytes, replace(replace(root, 1, 0, id), 31, 2, next));
   };
-  const target = level(syntheticSaveBuild({completeRoles: true}), ids.level, targetLength);
-  const witness = level(syntheticSaveBuild({completeRoles: true, entityId: ids.structure, ...witnessOptions}),
+  const target = level(syntheticSaveBuild({completeRoles: true, integerListStructure}), ids.level, targetLength);
+  const witness = level(syntheticSaveBuild({completeRoles: true, integerListStructure, entityId: ids.structure, ...witnessOptions}),
     witnessLevelIdentity, witnessLength);
   return {target, witness, witnessLevelIdentity};
 }
@@ -147,4 +158,30 @@ export function stockSaveBuild({guarded = true, leaked = false, guardLiteral = 0
   if (guarded) stock.nodes.find(node => node.id === 6).args[1].value = guardLiteral;
   const compiledGia = Buffer.from(irToGia(stock, {protoPath: asset}));
   return {compiledGia, compiledIr: Buffer.from(JSON.stringify([ir]))};
+}
+
+export function stockRunSaveBuild({guarded = true} = {}) {
+  const literal = (type, value) => ({type, value});
+  const data = (node_id, index, type) => ({type: 'conn', value: {node_id, index, type}});
+  const variable = (id, name) => ({id, type: 'get_custom_variable', args: [data(1, 0, 'entity'), literal('str', name)]});
+  const ir = {ir_version: 1, ir_type: 'node_graph', graph: {type: 'server', mode: 'beyond', sub_type: 'entity', id: ids.target, name: targetName},
+    variables: [], nodes: [
+      {id: 1, type: 'when_ui_control_group_is_triggered', next: [3]},
+      {id: 2, type: 'assembly_list', args: [literal('int', -17), literal('int', 2)]},
+      {id: 3, type: 'set_custom_variable', args: [data(1, 0, 'entity'), literal('str', nativeSaveBuildMarkers.write),
+        data(2, 0, 'int_list'), literal('bool', false)], next: [guarded ? 7 : 10]},
+      variable(4, nativeSaveBuildMarkers.read),
+      variable(12, '__MCP_NATIVE_SAVE_ROW_COUNT__'),
+      {id: 5, type: 'get_list_length', args: [data(12, 0, 'int_list')]},
+      {id: 6, type: 'greater_than', args: [data(5, 0, 'int'), literal('int', 0)]},
+      {id: 7, type: 'double_branch', args: [data(6, 0, 'bool')], next: [{node_id: 10, source_index: 0}]},
+      {id: 8, type: 'get_list_length', args: [data(4, 0, 'int_list')]},
+      {id: 9, type: 'data_type_conversion_str', args: [data(8, 0, 'int')]},
+      {id: 10, type: 'print_string', args: [data(9, 0, 'str')], next: [15]},
+      variable(11, 'otherData'),
+      {id: 13, type: 'get_list_length', args: [data(11, 0, 'int_list')]},
+      {id: 14, type: 'data_type_conversion_str', args: [data(13, 0, 'int')]},
+      {id: 15, type: 'print_string', args: [data(14, 0, 'str')]},
+    ]};
+  return {compiledGia: Buffer.from(irToGia(ir, {protoPath: asset})), compiledIr: Buffer.from(JSON.stringify([ir]))};
 }

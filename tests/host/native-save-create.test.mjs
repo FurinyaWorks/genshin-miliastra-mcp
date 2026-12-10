@@ -5,10 +5,12 @@ import path from 'node:path';
 import test from 'node:test';
 import {sha} from '../../src/adapter.mjs';
 import {Service} from '../../src/core.mjs';
+import {addGraph} from '../../src/scene-save.mjs';
+import {graphSlot, readLevel} from '../../src/scene/native-save-graph.mjs';
 import {inspectAchievementBytes} from '../../src/scene/achievements.mjs';
 import {container, field, one, replace, wrap} from '../../src/scene/wire.mjs';
 import {invokeTool, toolRegistry} from '../../src/tool-registry.mjs';
-import {crossLevelSaveBuild, ids} from '../fixtures/native-save-build.mjs';
+import {crossLevelSaveBuild, ids, runSaveWitnessGraph} from '../fixtures/native-save-build.mjs';
 import {
   nativeSaveRegistrationTarget,
   nativeSaveRegistrationWitness,
@@ -162,5 +164,40 @@ test('MCP native create rejects a changed staged achievement domain even when th
   assert.equal(response.structuredContent.error.code, 'NATIVE_SAVE_CREATE_READBACK_MISMATCH');
   assert.equal(response.structuredContent.error.details.compositionStage, 'achievement-bindings');
   assert.deepEqual(candidateFiles(), initial);
+  assert.deepEqual(scratchEntries(), []);
+});
+
+test('MCP native create composes a guarded RunSave whole-list graph with the existing compiler', async t => {
+  const {args, tool, add, scratchEntries} = setup(t);
+  const workspace = path.dirname(args.target.mapPath);
+  const donor = add('list-registration', nativeSaveRegistrationWitness({integerListStructure: true}),
+    nativeSaveRegistrationWitnessIdentity);
+  const mounted = addGraph({mapPath: donor.mapPath, name: 'TypedListWitness', attachToPrefab: 'player',
+    outputName: 'witness-mounted'}, workspace);
+  const bytes = fs.readFileSync(mounted.mapPath);
+  const slot = graphSlot(readLevel(bytes).payload, mounted.graphId);
+  const witness = add('list-witness', wrap(bytes, slot.withGraph(runSaveWitnessGraph(slot.header, slot.name))), {
+    levelIdentity: donor.levelIdentity, graphId: mounted.graphId,
+  });
+  const playerGraph = {...args.playerGraph, code: `import {g} from 'genshin-ts/runtime/core';
+g.server({id: __MCP_GRAPH_ID__, name: __MCP_GRAPH_NAME__}).on('whenUiControlGroupIsTriggered', (event, f) => {
+  const player = event.eventSourceEntity;
+  f.setCustomVariable(player, '__MCP_NATIVE_SAVE_WRITE__', [event.uiControlGroupIndex, -17n], false);
+  const rows = f.getCustomVariable(player, '__MCP_NATIVE_SAVE_ROW_COUNT__').asType('int_list');
+  if (f.getListLength(rows) > 0n) {
+    const data = f.getCustomVariable(player, '__MCP_NATIVE_SAVE_READ__').asType('int_list');
+    f.printString(f.dataTypeConversion(f.getListLength(data), 'str'));
+  }
+  f.setAchievementProgressTally(player, achievementSerial('probe.first'), 1n);
+});`};
+  const {achievementBindings} = withAchievementBindings(args);
+  const result = await invokeTool(tool, {...args, donor, witness, member: 'data', playerGraph, achievementBindings});
+  assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+  assert.deepEqual(result.structuredContent.nativeSaveSlot,{
+    templateId: donor.templateId, structId: donor.structId, slotKey: '1_chip_1', outerLength: 1,
+  });
+  assert.equal(result.structuredContent.verification.runtime, 'unknown');
+  assert.equal(result.structuredContent.achievementBindingVerification.status, 'static-readback-verified');
+  assert.equal(sha(fs.readFileSync(result.structuredContent.mapPath)), result.structuredContent.outputSha256);
   assert.deepEqual(scratchEntries(), []);
 });

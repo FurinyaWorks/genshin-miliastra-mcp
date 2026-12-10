@@ -130,9 +130,11 @@ function checkCandidate(bytes,original,stageBytes,registration,mounted,built,but
   'The candidate altered an existing graph.');
   const config=inspectSaveConfigBytes('candidate.gil',bytes);
   readback(!config.issues.length&&isDeepStrictEqual(config.templates,registration.templates)&&
-    isDeepStrictEqual(config.structures,registration.structures),'The final native registration differs from the staged registration.');
+    isDeepStrictEqual(config.structures,registration.structures)&&
+    isDeepStrictEqual(config.nativeSaveSlot,registration.nativeSaveSlot)&&
+    config.nativeSaveSlot?.slotKey===built.slotKey,'The final native registration differs from the staged registration.');
   if(button)checkButton(final.payload,button);
-  return {changedRootFields,template:config.templates[0],capacity:config.capacity};
+  return {changedRootFields,template:config.templates[0],nativeSaveSlot:config.nativeSaveSlot,capacity:config.capacity};
 }
 
 function recheckPublicationInputs(request,inputs,resolvePath,output){

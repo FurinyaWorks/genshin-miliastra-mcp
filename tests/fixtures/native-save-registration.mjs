@@ -11,25 +11,28 @@ const msg=(id,...fields)=>field(id,2,Buffer.concat(fields));
 const str=(id,value)=>field(id,2,Buffer.from(value,'utf8'));
 
 // Synthetic witness assembled from the public terrain fixture and synthetic native configuration.
-export function nativeSaveRegistrationWitness({enabled=true,outerLength=1}={}) {
+export function nativeSaveRegistrationWitness({enabled=true,outerLength=1,integerListStructure=false}={}) {
   const {levelIdentity,templateId,structId}=nativeSaveRegistrationWitnessIdentity;
   const target=fs.readFileSync(nativeSaveRegistrationTarget);
   const root=container(target);
   const scaffold=container(nativeSaveConfigFixture({editorVersion:'CNRELWin7.2.0',readableTemplate:true,
-    boundTemplate:true,integerStructure:true,templateEnabled:enabled,outerLength}));
+    boundTemplate:true,integerStructure:true,integerListStructure,templateEnabled:enabled,outerLength}));
   const originalStructure=one(one(scaffold,10),6);
   const structure=msg(6,...[1,2].map(id=>msg(id,...fields(one(originalStructure,id)).flatMap(part=>
     part.id===503?[num(502,1),part.raw]:[part.raw]))),num(3,13),num(4,1),num(5,1));
   const roleNames={104:'拼装结构体',105:'拆分结构体',106:'修改结构体'};
   let nodeId=1610613000,pinId=1;
   const head=(id,graphType,variant,node)=>msg(id,num(1,10001),num(2,graphType),num(3,variant),num(5,node));
-  const pin=(id,structure=false)=>msg(id,msg(4,...(structure?[msg(104,num(2,structId))]:[])),num(8,pinId++));
+  const pin=(id,structure=false,direction=null)=>msg(id,
+    ...(direction&&integerListStructure?[str(1,'data'),msg(3,num(1,direction))]:[]),
+    msg(4,...(structure?[msg(104,num(2,structId))]:
+      direction&&integerListStructure?[num(1,2),num(3,8),num(4,8)]:[])),num(8,pinId++));
   const roleDefinition=(graphType,role)=>{
     const id=nodeId++;
     const heads=msg(4,head(1,graphType,22001,id),head(2,graphType,graphType===20000?22001:22000,
       graphType===20000?id:role===104?1060:1061),msg(4));
     const pins=role===106?[pin(100),pin(101),pin(102,true),pin(102),pin(102),pin(102)]
-      :[pin(102,role===105),pin(103,role===104)];
+      :[pin(102,role===105,role===104?3:null),pin(103,role===104,role===105?4:null)];
     return msg(2,msg(1,heads,...pins,msg(107,num(1,999+role-100),msg(role,num(1,structId))),
       str(200,roleNames[role]),num(203,role===106?1:5),num(204,role===106?3:4)));
   };

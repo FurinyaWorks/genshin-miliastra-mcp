@@ -8,7 +8,7 @@ import {loadGiaProto} from 'genshin-ts/injector/proto';
 import {container, field, fields, one, replace, wrap} from '../src/scene/wire.mjs';
 import {graphSlot} from '../src/scene/native-save-graph.mjs';
 import {buildNativeSaveGraph, nativeSaveBuildMarkers} from '../src/scene/native-save-build.mjs';
-import {crossLevelSaveBuild, ids, stockSaveBuild, syntheticSaveBuild} from './fixtures/native-save-build.mjs';
+import {crossLevelSaveBuild, ids, stockSaveBuild, stockRunSaveBuild, syntheticSaveBuild} from './fixtures/native-save-build.mjs';
 import {nativeSaveConfigFixture} from './fixtures/native-save-config.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -108,6 +108,9 @@ test('native save build keeps unknown affiliations and stock dataflow in a new p
   assert.deepEqual(affiliationsOf(graph.bytes), affiliationsOf(witness));
   const {nodeGraphMessage} = loadGiaProto();
   const lowered = nodeGraphMessage.decode(graph.bytes);
+  const nativeNames = lowered.nodes.filter(node => [22, 50].includes(node.genericId.nodeId))
+    .map(node => node.pins.find(pin => pin.i1.kind === 3 && pin.i1.index === 1).value.bString.val);
+  assert.deepEqual(nativeNames, ['1_chip_1', '1_chip_1']);
   const assemble = lowered.nodes.find(node => node.genericId.nodeId === ids.assemble);
   const split = lowered.nodes.find(node => node.genericId.nodeId === ids.split);
   assert.equal(assemble.pins[0].type, 3);
@@ -154,4 +157,54 @@ test('native save build rejects incompatible witnesses, caller source, and targe
   const altered = JSON.parse(stock.compiledIr);
   altered[0].nodes.find(node => node.id === 7).next = [{node_id: 10, source_index: 1}];
   testFailure(syntheticSaveBuild(), {...stock, compiledIr: Buffer.from(JSON.stringify(altered))}, 'NATIVE_SAVE_BUILD_INVALID_STOCK');
+});
+
+test('RunSave graph writes and returns a typed whole integer list under the native row guard', t => {
+  const source = syntheticSaveBuild({integerListStructure: true});
+  const fixture = setup(t, source, stockRunSaveBuild());
+  const binding = {...fixture.args.binding, member: 'data'};
+  const built = fixture.call({binding});
+  assert.equal(built.slotKey, '1_chip_1');
+  const graph = graphSlot(container(fs.readFileSync(built.mapPath)), ids.target);
+  const {nodeGraphMessage} = loadGiaProto();
+  const {nodes} = nodeGraphMessage.decode(graph.bytes);
+  const assemble = nodes.find(node => node.genericId.nodeId === ids.assemble);
+  const split = nodes.find(node => node.genericId.nodeId === ids.split);
+  assert.equal(assemble.pins[0].type, 8);
+  assert.equal(assemble.pins[0].connects[0].id, 2);
+  assert.equal(split.nodeIndex, 4);
+  const listLength = nodes.find(node => node.nodeIndex === 8);
+  assert.equal(listLength.pins.find(pin => pin.i1.kind === 3).connects[0].id, split.nodeIndex);
+  const ordinaryGet = nodes.find(node => node.nodeIndex === 11);
+  assert.equal(ordinaryGet.pins.find(pin => pin.i1.kind === 3 && pin.i1.index === 1).value.bString.val, 'otherData');
+  const unguarded = setup(t, source, stockRunSaveBuild({guarded: false}));
+  assert.throws(() => unguarded.call({binding}), {code: 'NATIVE_SAVE_BUILD_UNGUARDED_READ'});
+  unguarded.noOutput();
+  fixture.unchanged();
+});
+
+test('cross-level RunSave preserves the target slot and rejects any other outer length', t => {
+  const build = ({witnessLength}) => {
+    const {target, witness, witnessLevelIdentity} = crossLevelSaveBuild({integerListStructure: true, witnessLength});
+    const fixture = setup(t, target, stockRunSaveBuild(), witness);
+    return {fixture, args: {witnessLevelIdentity, binding: {...fixture.args.binding, member: 'data'}}};
+  };
+  const valid = build({witnessLength: 1});
+  assert.equal(valid.fixture.call(valid.args).slotKey, '1_chip_1');
+  valid.fixture.unchanged();
+  const invalid = build({witnessLength: 2});
+  assert.throws(() => invalid.fixture.call(invalid.args), {code: 'NATIVE_SAVE_BUILD_UNSUPPORTED'});
+  invalid.fixture.noOutput();
+});
+
+test('a claimed native read marker cannot rebind a different variable encoded by the compiler', t => {
+  const stock = stockRunSaveBuild();
+  const [ir] = JSON.parse(stock.compiledIr);
+  const read = ir.nodes.find(node => node.id === 4), ordinary = ir.nodes.find(node => node.id === 11);
+  [read.args[1], ordinary.args[1]] = [ordinary.args[1], read.args[1]];
+  const fixture = setup(t, syntheticSaveBuild({integerListStructure: true}),
+    {...stock, compiledIr: Buffer.from(JSON.stringify([ir]))});
+  assert.throws(() => fixture.call({binding: {...fixture.args.binding, member: 'data'}}), {code: 'NATIVE_SAVE_BUILD_INVALID_STOCK'});
+  fixture.noOutput();
+  fixture.unchanged();
 });
