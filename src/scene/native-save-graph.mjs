@@ -35,9 +35,15 @@ function hasNumber(bytes, id, value) {
   return match.length === 1 && match[0].wire === 0 && match[0].value === value;
 }
 
+function inputPins(node, number) {
+  return messages(node, 4).filter(pin => messages(pin, 1).some(index => {
+    const explicit = fields(index).some(part => part.id === 2);
+    return hasNumber(index, 1, 3n) && (explicit ? hasNumber(index, 2, number) : number === 0n);
+  }));
+}
+
 export function nativeSaveVariableName(node) {
-  const matches = messages(node, 4).filter(pin => messages(pin, 1)
-    .some(index => hasNumber(index, 1, 3n) && hasNumber(index, 2, 1n)));
+  const matches = inputPins(node, 1n);
   if (matches.length !== 1 || !hasNumber(matches[0], 4, 6n) || messages(matches[0], 5).length) {
     throw new Error('Expected one fixed native variable-name pin.');
   }
@@ -155,6 +161,53 @@ function playerTemplateOf(payload, graphId) {
   return matches[0];
 }
 
+function ordinaryPlayerVariables(payload, playerTemplateId) {
+  const player = messages(one(payload, 4), 1).filter(template =>
+    hasNumber(template, 1, BigInt(playerTemplateId)) && hasNumber(template, 2, 1000000n));
+  // Match the player template's ordinary variable component rather than a graph-local name.
+  if (player.length !== 1) throw new Error('The ordinary player variables have an ambiguous template.');
+  return messages(player[0], 8).filter(record => hasNumber(record, 1, 1n))
+    .flatMap(record => messages(record, 11).flatMap(body => messages(body, 1))).map(record => ({
+      name: utf8.decode(one(record, 2)), type: one(record, 3, 0),
+    }));
+}
+
+function usesPlayerCreationReceiver(node, nodes) {
+  const input = inputPins(node, 0n);
+  if (input.length !== 1 || !hasNumber(input[0], 4, 1n) || messages(input[0], 5).length !== 1) return false;
+  const edge = one(input[0], 5), id = one(edge, 1, 0), output = one(edge, 2);
+  const index = fields(output).find(part => part.id === 2);
+  if (!output.equals(one(edge, 3)) || !hasNumber(output, 1, 4n) ||
+      (index && !hasNumber(output, 2, 0n))) return false;
+  const sources = nodes.filter(candidate => hasNumber(candidate, 1, id));
+  if (sources.length !== 1) return false;
+  // The created entity is the player on this mounted graph.
+  const source = one(sources[0], 2);
+  return hasNumber(source, 1, 10001n) && hasNumber(source, 2, 20000n) &&
+    hasNumber(source, 3, 22000n) && hasNumber(source, 5, 71n);
+}
+
+function verifyNativeVariableNames(nodes, affiliations, {structId, slotKey}, ordinaryVariables) {
+  for (const node of nodes) {
+    const descriptors = messages(node, 10);
+    const matches = descriptors.filter(info => hasNumber(info, 2, 175n) &&
+      messages(info, 100).some(binding => hasNumber(binding, 1, BigInt(structId))) &&
+      [22n, 50n].includes(one(one(info, 1), 5, 0)));
+    if (!matches.length) continue;
+    const [info] = matches;
+    if (descriptors.length !== 1 || !one(node, 2).equals(one(info, 1)) ||
+        !messages(node, 4).some(pin => hasNumber(pin, 4, 26n)) ||
+        !affiliations.some(affiliation => one(affiliation, 1).equals(info))) {
+      throw new Error('The typed native Get or Set is missing its matching graph affiliation.');
+    }
+    const {name} = nativeSaveVariableName(node);
+    if (name === slotKey) continue;
+    const declarations = ordinaryVariables.filter(variable => variable.name === name);
+    if (declarations.length === 1 && declarations[0].type === 26n && usesPlayerCreationReceiver(node, nodes)) continue;
+    throw new Error('The native Get or Set witness must use the enabled slot key.');
+  }
+}
+
 function verifyNativeContext(target, witnessGraph, mapPath, graphId, {checkVariableNames = false} = {}) {
   try {
     const config = inspectSaveConfigBytes(mapPath, target.bytes);
@@ -166,21 +219,22 @@ function verifyNativeContext(target, witnessGraph, mapPath, graphId, {checkVaria
       throw new Error('Expected a known enabled template, one bound registered slot and server structure definitions.');
     }
     const playerTemplateId = playerTemplateOf(target.payload, graphId);
+    const ordinaryVariables = ordinaryPlayerVariables(target.payload, playerTemplateId);
+    if (ordinaryVariables.some(variable => variable.name === nativeSaveSlot.slotKey)) {
+      throw new Error('An ordinary player variable conflicts with the enabled native slot key.');
+    }
     const affiliations = messages(witnessGraph, 7);
     if (!affiliations.length) throw new Error('The witness graph has no native affiliations.');
     const nodes = messages(witnessGraph, 3);
     for (const affiliation of affiliations) {
       const info = one(affiliation, 1), source = one(info, 1);
-      const affiliated = nodes.filter(node => messages(node, 10).some(usage => usage.equals(info)) &&
-        one(node, 2).equals(source) && messages(node, 4).some(pin => hasNumber(pin, 4, 26n)));
-      if (one(one(info, 100), 1, 0) !== BigInt(nativeSaveSlot.structId) || !one(affiliation, 3).length || !affiliated.length) {
+      if (one(one(info, 100), 1, 0) !== BigInt(nativeSaveSlot.structId) || !one(affiliation, 3).length ||
+          !nodes.some(node => messages(node, 10).some(usage => usage.equals(info)) &&
+            one(node, 2).equals(source) && messages(node, 4).some(pin => hasNumber(pin, 4, 26n)))) {
         throw new Error('The witness affiliation is not tied to an observed native structure-list node.');
       }
-      if (checkVariableNames && hasNumber(info, 2, 175n) && [22n, 50n].includes(one(source, 5, 0)) &&
-          affiliated.some(node => nativeSaveVariableName(node).name !== nativeSaveSlot.slotKey)) {
-        throw new Error('The native Get or Set witness must use the enabled slot key.');
-      }
     }
+    if (checkVariableNames) verifyNativeVariableNames(nodes, affiliations, nativeSaveSlot, ordinaryVariables);
     return {templateId: nativeSaveSlot.templateId, structId: nativeSaveSlot.structId, slotKey: nativeSaveSlot.slotKey, playerTemplateId};
   } catch (error) {
     fail('NATIVE_SAVE_GRAPH_UNSUPPORTED', 'Cannot verify the native graph registration and player binding.', {reason: error.message});

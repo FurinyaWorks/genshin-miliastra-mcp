@@ -170,7 +170,7 @@ test('MCP native create rejects a changed staged achievement domain even when th
 test('MCP native create composes a guarded RunSave whole-list graph with the existing compiler', async t => {
   const {args, tool, add, scratchEntries} = setup(t);
   const workspace = path.dirname(args.target.mapPath);
-  const donor = add('list-registration', nativeSaveRegistrationWitness({integerListStructure: true}),
+  const donor = add('list-registration', nativeSaveRegistrationWitness({integerListStructure: true, listDefault: [0, 0]}),
     nativeSaveRegistrationWitnessIdentity);
   const mounted = addGraph({mapPath: donor.mapPath, name: 'TypedListWitness', attachToPrefab: 'player',
     outputName: 'witness-mounted'}, workspace);

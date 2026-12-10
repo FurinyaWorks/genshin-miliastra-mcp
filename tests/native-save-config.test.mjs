@@ -506,3 +506,15 @@ test('save configuration can bind a registered RunSave but cannot expand its out
   });
   assert.equal(inspectSaveConfig({mapPath}).nativeSaveSlot,null);
 });
+
+test('official-style zero-filled RunSave defaults remain distinct from the unknown declared inner length', t => {
+  const options={editorVersion:'CNRELWin7.2.0',readableTemplate:true,integerListStructure:true,boundTemplate:true};
+  const {mapPath}=fixture(t,{...options,listDefault:[0,0]});
+  const result=inspectSaveConfig({mapPath});
+  assert.equal(result.nativeSaveSlot?.slotKey,'1_chip_1');
+  assert.deepEqual(result.structures[0].fields[0].default,[0,0]);
+  assert.equal(result.structures[0].fields[0].encodedDefaultLength,2);
+  assert.equal(result.structures[0].fields[0].innerLength,null);
+  const nonzero=inspectSaveConfig({mapPath:fixture(t,{...options,listDefault:[0,1]}).mapPath});
+  assert.equal(nonzero.nativeSaveSlot,null);
+});

@@ -1,4 +1,4 @@
-import {field} from '../../src/scene/wire.mjs';
+import {field,varint} from '../../src/scene/wire.mjs';
 
 // Synthetic readback fixture. The node IDs and contents have no platform authority.
 const bytes=(...parts)=>Buffer.concat(parts);
@@ -11,11 +11,12 @@ const member=(id,name,type,value)=>msg(3,msg(1,num(1,type),msg(2)),
 
 export function nativeSaveConfigFixture({opaqueTemplate=false,readableTemplate=false,templateRegistered=true,inconsistent=false,unknownKind=false,duplicate=false,invalidMemberCount=false,
   registration=true,nodes=true,wrongPin=false,unsupportedNode=false,editorVersion,templateEnabled=true,otherGraphContexts=false,
-  integerStructure=false,integerListStructure=false,boundTemplate=false,outerLength=1,slotKey='1_chip_1'}={}) {
+  integerStructure=false,integerListStructure=false,listDefault=[],boundTemplate=false,outerLength=1,slotKey='1_chip_1'}={}) {
   const structId=1077936131;
   const cn72=editorVersion==='CNRELWin7.2.0';
   const structureName=integerListStructure?'RunSave':'TestRow';
-  const members=()=>integerListStructure?[member(1,'data',8,msg(18))]:integerStructure?[member(1,'value',3,msg(13))]:[
+  const list=()=>msg(18,...(listDefault.length?[field(1,2,bytes(...listDefault.map(varint)))]:[]));
+  const members=()=>integerListStructure?[member(1,'data',8,list())]:integerStructure?[member(1,'value',3,msg(13))]:[
     member(1,'schema',3,msg(13,num(1,7))), member(2,'flag',4,msg(14,num(1,1))),
     member(3,'label',6,msg(16,str(1,'EXP-é-千'))), member(4,'samples',8,msg(18,field(1,2,Buffer.from([0,22])))),
   ];

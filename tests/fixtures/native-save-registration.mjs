@@ -11,12 +11,12 @@ const msg=(id,...fields)=>field(id,2,Buffer.concat(fields));
 const str=(id,value)=>field(id,2,Buffer.from(value,'utf8'));
 
 // Synthetic witness assembled from the public terrain fixture and synthetic native configuration.
-export function nativeSaveRegistrationWitness({enabled=true,outerLength=1,integerListStructure=false}={}) {
+export function nativeSaveRegistrationWitness({enabled=true,outerLength=1,integerListStructure=false,listDefault}={}) {
   const {levelIdentity,templateId,structId}=nativeSaveRegistrationWitnessIdentity;
   const target=fs.readFileSync(nativeSaveRegistrationTarget);
   const root=container(target);
   const scaffold=container(nativeSaveConfigFixture({editorVersion:'CNRELWin7.2.0',readableTemplate:true,
-    boundTemplate:true,integerStructure:true,integerListStructure,templateEnabled:enabled,outerLength}));
+    boundTemplate:true,integerStructure:true,integerListStructure,listDefault,templateEnabled:enabled,outerLength}));
   const originalStructure=one(one(scaffold,10),6);
   const structure=msg(6,...[1,2].map(id=>msg(id,...fields(one(originalStructure,id)).flatMap(part=>
     part.id===503?[num(502,1),part.raw]:[part.raw]))),num(3,13),num(4,1),num(5,1));

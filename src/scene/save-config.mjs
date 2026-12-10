@@ -244,7 +244,7 @@ export function nativeSaveMemberType(structure){
   if(member.defaultStatus!=='observed')return null;
   if(member.typeId===3&&member.default===0)return 3;
   if(structure.name==='RunSave'&&member.name==='data'&&member.typeId===8&&
-      Array.isArray(member.default)&&member.default.length===0)return 8;
+      Array.isArray(member.default)&&member.default.every(value=>value===0))return 8;
   return null;
 }
 
