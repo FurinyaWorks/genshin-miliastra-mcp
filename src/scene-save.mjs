@@ -1770,8 +1770,8 @@ export function listSignals({mapPath,mapBytes}){
   return {mapPath:file,signals:state.names,...(Object.keys(parameters).length?{parameters}:{}),
     note:'A server graph sends one with f.sendSignal(\'name\') and hears it with .onSignal(\'name\', (evt, f) => {...}) on any entity; every graph that listens runs.'};
 }
-export function addSignal({mapPath,name,parameter,parameters,outputName},workspace){
-  const file=resolve(mapPath),bytes=fs.readFileSync(file);let root=container(bytes);
+export function appendSignalRegistration(bytes,{name,parameter,parameters}){
+  let root=container(bytes);
   if(fields(root).filter(f=>f.id===10&&f.wire===2).length!==1)fail('UNSUPPORTED_SAVE','The save does not have the node graph section this tool knows.');
   const state=signalState(root);
   if(state.names.includes(name))fail('DUPLICATE_SIGNAL_NAME','The save already has a signal with this name.',{name});
@@ -1788,13 +1788,20 @@ export function addSignal({mapPath,name,parameter,parameters,outputName},workspa
   // Order of the section: graphs (1), definitions (2), what else there is (3), the register (5), the closing field (7).
   const before=state.parts.filter(f=>f.id<=2),after=state.parts.filter(f=>f.id>2&&f.id!==5),low=after.filter(f=>f.id<5),high=after.filter(f=>f.id>5);
   root=replace(root,10,2,Buffer.concat([...before.map(f=>f.raw),...made.definitions.map(d=>field(2,2,field(1,2,d))),...low.map(f=>f.raw),field(5,2,register),...high.map(f=>f.raw)]));
-  const out=output(workspace,file,outputName,'-signal');fs.writeFileSync(out,wrap(bytes,root));
+  return {bytes:wrap(bytes,root),definitionIds:[first,first+1,first+2,first+3],parameters};
+}
+export function addSignal({mapPath,name,parameter,parameters,outputName},workspace){
+  const file=resolve(mapPath);
+  const registration=appendSignalRegistration(fs.readFileSync(file),{name,parameter,parameters});
+  const {definitionIds}=registration;
+  parameters=registration.parameters;
+  const out=output(workspace,file,outputName,'-signal');fs.writeFileSync(out,registration.bytes);
   if(parameters){
     const types=parameters.map(p=>"['"+p.name+"', '"+SIGNAL_TYPES[p.type].ts+"']").join(', '),values=parameters.map(p=>'<'+p.type+'>').join(', ');
-    return {mapPath:out,source:file,name,parameters,definitionIds:[first,first+1,first+2,first+3],
+    return {mapPath:out,source:file,name,parameters,definitionIds,
       next:'Use mapPath in later calls. In a graph source declare it once, const S = defineSignal(\''+name+'\', ['+types+'] as const) (defineSignal is imported from genshin-ts/runtime/core like g), send it with f.sendSignal(S, '+values+') and hear it with .onSignal(S, (evt, f) => {...}), where the values are evt.params.'+parameters[0].name+(parameters.length>1?', evt.params.'+parameters[1].name+' and so on':'')+'. A client script (Lua) sends it with local s = game.ServerSignal("'+name+'") '+parameters.map(p=>'s:'+SIGNAL_TYPES[p.type].lua+'(...)').join(' ')+' s:SendSignal(), the values added in this order. To the client scripts of one player a graph sends it through a second declaration whose name begins with client: and whose first parameter is the player, const C = defineSignal(\'client:'+name+'\', [[\'player\', \'entity\'], '+types+'] as const) and f.sendSignal(C, player, '+values+'); a script hears it with script:RegisterServerSignalHandler("'+name+'", function(name, params) ... end), params[1] being the first value.'};
   }
-  return {mapPath:out,source:file,name,...(parameter!==undefined?{parameter}:{}),definitionIds:[first,first+1,first+2,first+3],
+  return {mapPath:out,source:file,name,...(parameter!==undefined?{parameter}:{}),definitionIds,
     next:'Use mapPath in later calls. A graph sends it with f.sendSignal(\''+name+'\''+(parameter!==undefined?', <a string>':'')+') and any graph hears it with .onSignal(\''+name+'\', (evt, f) => {...})'+(parameter!==undefined?'; the string it carries is the parameter "'+parameter+'" of the event (a number travels as text: f.dataTypeConversion(n, \'str\'))':'')+'. This is how one thing tells many: the sender does not know who listens. To the client scripts (Lua) of one player a graph sends it with f.sendSignal(\'client:'+name+'\', player'+(parameter!==undefined?', <a string>':'')+'), and a script hears it with script:RegisterServerSignalHandler("'+name+'", function(name, params) ... end).'};
 }
 
