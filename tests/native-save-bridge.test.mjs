@@ -8,11 +8,11 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {inspectGia} from '../src/adapter.mjs';
 import {Service} from '../src/core.mjs';
+import {runSaveProbeSources} from '../examples/native-run-save/probe-sources.mjs';
 
 const example = new URL('../examples/native-run-save/', import.meta.url);
-const compileSource = () => fs.readFileSync(new URL('run_save_player.ts', example), 'utf8')
-  .replace('__MCP_GRAPH_ID__', '1073741825').replace('__MCP_GRAPH_NAME__', "'RunSaveProbe'")
-  .replace('__MCP_RUN_SAVE_MAX_LENGTH__', '64n');
+const compileSource = () => runSaveProbeSources(64).playerGraphCode
+  .replace('__MCP_GRAPH_ID__', '1073741825').replace('__MCP_GRAPH_NAME__', "'RunSaveProbe'");
 const WRITE = '__MCP_NATIVE_SAVE_WRITE__';
 const ROW_COUNT = '__MCP_NATIVE_SAVE_ROW_COUNT__';
 const READ = '__MCP_NATIVE_SAVE_READ__';
@@ -130,6 +130,16 @@ test('broadcast requests never mutate a different or ambiguous player', () => {
     assert.equal(graph.send(1n, SAVE, [42n]), undefined);
     assert.equal(graph.writes, 0);
   }
+});
+
+test('one declared experiment length configures the graph and non-public Lua parameter', () => {
+  for (const length of [17, 64]) {
+    const {playerGraphCode, probeScript} = runSaveProbeSources(length);
+    assert.ok(playerGraphCode.includes(`const capacity = ${length}n;`));
+    assert.ok(!playerGraphCode.includes('__MCP_RUN_SAVE_MAX_LENGTH__'));
+    assert.deepEqual(probeScript.variables, [{name: 'length', type: 'integer', value: length, public: false}]);
+  }
+  for (const invalid of [0, 64.5, '64', 1001]) assert.throws(() => runSaveProbeSources(invalid), RangeError);
 });
 
 test('actual Genshin-TS compiles the player graph source', async t => {
