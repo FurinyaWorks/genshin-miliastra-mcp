@@ -109,7 +109,50 @@ local write = messages[#messages]
 assert(write[1] == 1 and write[2] == 1)
 receive("runSaveAck", {write[1], 1, 64, expectedChecksum, data})
 assert(lines[#lines]:find("action=save reqId=1 status=OK_DATA length=64 passed=true", 1, true))
+-- Optional first-run rejection checklist. Every click may send at most one signal.
+local before = #messages
+click.verifyRejectedRun()
+assert(#messages == before, "noninteger check must be client-side")
+assert(lines[#lines]:find("case=non-integer phase=reject reqId=- status=ERR_REJECTED passed=true", 1, true))
+local cases = {"non-integer", "stale", "length", "checksum", "overlong"}
+local last = 1
+for _, name in ipairs(cases) do
+    if name ~= "non-integer" then
+        before = #messages
+        click.verifyRejectedRun()
+        assert(#messages == before + 1)
+        local packet = messages[#messages]
+        assert(packet[2] == 1, "malformed request must attempt a write")
+        assert(packet[1] == (name == "stale" and last or last + 1))
+        assert(packet[3] == (name == "length" and 2 or name == "overlong" and 65 or 1))
+        assert(packet[4] == (name == "checksum" and 1 or 0))
+        assert(#packet[5] == (name == "overlong" and 65 or 1))
+        for _, item in ipairs(packet[5]) do assert(item == 0) end
+        click.verifyRejectedRun()
+        assert(#messages == before + 1, "still waiting for result")
+        receive("runSaveAck", {packet[1] + 100, 3, 1, 0, {0}})
+        assert(#messages == before + 1, "a different request id cannot continue this test")
+        receive("runSaveAck", {packet[1], 3, 1, 0, {0}})
+        assert(#messages == before + 1, "reject ACK must not automatically send a read")
+        assert(lines[#lines]:find("case=" .. name .. " phase=reject reqId=" .. packet[1] ..
+            " status=ERR_REJECTED passed=true", 1, true))
+    end
+    before = #messages
+    click.verifyRejectedRun()
+    assert(#messages == before + 1)
+    local readback = messages[#messages]
+    last = last + 1
+    assert(readback[1] == last and readback[2] == 2 and #readback[5] == 0)
+    receive("runSaveAck", {last, 1, 64, expectedChecksum, data})
+    assert(#messages == before + 1, "read ACK must not automatically send the next trial")
+    assert(lines[#lines]:find("case=" .. name .. " phase=readback reqId=" .. last ..
+        " status=OK_DATA matched=64 passed=true", 1, true))
+end
+before = #messages
+click.verifyRejectedRun()
+assert(#messages == before, "no network request after the checklist passes")
 OnDestroy()
+assert(receive == nil, "the probe must remove its own active listener")
 
 OnStart()
 click.restoreClearRun()
@@ -133,5 +176,27 @@ click.verifyEmptyRun()
 receive("runSaveAck", {2, 2, 0, 0, {}})
 assert(lines[#lines]:find("action=verify-empty reqId=2 status=OK_EMPTY length=0 passed=true", 1, true))
 OnDestroy()
+-- A real mismatch or timeout stops sending further malformed saves.
+for _, fault in ipairs({"mismatch", "timeout"}) do
+    OnStart()
+    click.saveRun()
+    receive("runSaveAck", {1, 1, 64, expectedChecksum, data})
+    click.verifyRejectedRun()
+    click.verifyRejectedRun()
+    if fault == "mismatch" then
+        local altered = {}
+        for index, value in ipairs(data) do altered[index] = value end
+        altered[64] = altered[64] + 1
+        receive("runSaveAck", {2, 1, 64, expectedChecksum, altered})
+        assert(lines[#lines]:find("phase=readback reqId=2 status=OK_DATA matched=- passed=false", 1, true))
+    else
+        OnUpdate(10)
+        assert(lines[#lines]:find("phase=readback reqId=2 status=ERR_READ_FAILED matched=- passed=false", 1, true))
+    end
+    before = #messages
+    click.verifyRejectedRun()
+    assert(#messages == before)
+    OnDestroy()
+end
 print = console
-print("RUN_SAVE_PROBE_LUA_OK manual_actions=3 matched_length=64 failure_distinct=true")
+print("RUN_SAVE_PROBE_LUA_OK manual_actions=3 matched_length=64 failure_distinct=true reject_cases=5")

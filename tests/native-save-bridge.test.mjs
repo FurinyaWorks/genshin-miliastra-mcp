@@ -165,6 +165,6 @@ test('Lua sends exact integer list, rejects malformed input, and verifies matchi
   const result = spawnSync(lua, [testScript, modulePath, String(checksum(data)), probePath], {encoding: 'utf8'});
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /RUN_SAVE_LUA_OK/);
-  assert.match(result.stdout, /RUN_SAVE_PROBE_LUA_OK/);
+  assert.match(result.stdout, /RUN_SAVE_PROBE_LUA_OK .*reject_cases=5/);
   console.log(result.stdout.trim());
 });
