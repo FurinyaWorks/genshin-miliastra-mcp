@@ -238,10 +238,14 @@ function registeredServerStructure(structure){
     Object.values(server).every(ids=>ids.length===1);
 }
 
-function linkableIntegerStructure(structure){
-  if(!registeredServerStructure(structure)||structure.fields.length!==1)return false;
+export function nativeSaveMemberType(structure){
+  if(!registeredServerStructure(structure)||structure.fields.length!==1)return null;
   const [member]=structure.fields;
-  return member.typeId===3&&member.defaultStatus==='observed'&&member.default===0;
+  if(member.defaultStatus!=='observed')return null;
+  if(member.typeId===3&&member.default===0)return 3;
+  if(structure.name==='RunSave'&&member.name==='data'&&member.typeId===8&&
+      Array.isArray(member.default)&&member.default.every(value=>value===0))return 8;
+  return null;
 }
 
 function readableMixedStructure(structure){
@@ -258,16 +262,18 @@ function observedTemplateFlag(record,body){
 }
 
 function readFirstSlot(slot,structures,readOnly,limitAudit=false){
-  const outerLength=number(optional(slot,3,0));
-  if(slot.length!==4||optional(slot,1,0)!==1n||!optional(slot,4,2)?.equals(firstSlotChip)||outerLength<1)return null;
+  const outerLength=number(optional(slot,3,0)),chip=optional(slot,4,2);
+  if(slot.length!==4||optional(slot,1,0)!==1n||!chip?.equals(firstSlotChip)||outerLength<1)return null;
   const ref=fields(optional(slot,2,2));
   if(ref.length===0)return outerLength===1?{outerLength,entries:[]}:null;
   if(ref.length!==2||optional(ref,1,0)!==1n)return null;
   const structId=number(optional(ref,2,0)),structure=structures.get(structId);
-  const integer=(limitAudit||observedOuterLengths.includes(outerLength))&&linkableIntegerStructure(structure);
+  const memberType=nativeSaveMemberType(structure);
+  const integer=(limitAudit||observedOuterLengths.includes(outerLength))&&memberType===3;
+  const runSave=outerLength===1&&memberType===8;
   const mixed=readOnly&&observedMixedOuterLengths.includes(outerLength)&&readableMixedStructure(structure);
-  if(!integer&&!mixed)return null;
-  return {outerLength,entries:[{structure:structure.name,structId,outerLength}]};
+  if(!integer&&!runSave&&!mixed)return null;
+  return {outerLength,slotKey:text(chip),entries:[{structure:structure.name,structId,outerLength}]};
 }
 
 // Template configuration and writes still require the captured single slot and one of the sampled lengths.
@@ -289,7 +295,7 @@ function inspectLimitSlots(record,structures,readOnly){
     const first=slots.filter(slot=>optional(slot,1,0)===1n||optional(slot,4,2)?.equals(firstSlotChip));
     if(first.length!==1)return null;
     const observed=readFirstSlot(first[0],structures,readOnly,true);
-    return observed?{complete:slots.length===1,entries:observed.entries}:null;
+    return observed?{complete:slots.length===1,entries:observed.entries,slotKey:observed.slotKey}:null;
   }catch{return null;}
 }
 
@@ -453,8 +459,11 @@ export function inspectSaveConfigBytes(mapPath,bytes,{readOnly=false}={}){
   const recognized=levelId>0n&&levelId<=0xffffffffn&&issues.length===0&&structureComplete&&templateStatus==='observed'&&
     templates.length===1&&templates[0].libraryRegistered===true&&Array.isArray(templates[0].entries);
   const capacity=measuredSaveCapacity(root,{recognized,editorVersion,gilSchema,fileSha256});
+  const slot=templateEvidence.limitSlots.get(enabledTemplateId),entry=templates[0]?.entries?.[0];
+  const nativeSaveSlot=recognized&&enabledTemplateId!==null&&entry&&slot?.complete&&slot.slotKey
+    ?{templateId:enabledTemplateId,structId:entry.structId,slotKey:slot.slotKey,outerLength:entry.outerLength}:null;
   return {mapPath,mapId,mapName:mapName?text(mapName):null,editorVersion,structures,structureStatus,templates,
-    templateStatus,enabledTemplateId,
+    templateStatus,enabledTemplateId,nativeSaveSlot,
     configurationLimits,capacity,issues,evidence:{kind:'offline-gil',decoderVersion:4,gilSchema,
       fileSha256,templateRecordCount,saveLibrary,officialImport:'unknown',persistence:'unknown'}};
 }
@@ -567,10 +576,11 @@ function planTemplateEdit(config,{templateId,enabled,entry}){
     fail('SAVE_CONFIG_BINDING_CHANGE_UNSUPPORTED','The existing slot must retain its native structure ID.',{templateId,structId:current.structId});
   }
   const structure=config.structures.find(row=>row.structId===entry.structId);
-  if(config.structureStatus!=='observed'||!linkableIntegerStructure(structure)){
-    fail('SAVE_CONFIG_STRUCTURE_UNSUPPORTED','The slot requires an existing registered structure with one integer member that defaults to zero.',{structId:entry.structId});
+  const memberType=nativeSaveMemberType(structure),outerLength=entry.outerLength??current?.outerLength??1;
+  if(config.structureStatus!=='observed'||memberType===null||(memberType===8&&outerLength!==1)){
+    fail('SAVE_CONFIG_STRUCTURE_UNSUPPORTED','Use a registered zero-default integer structure or RunSave.data with outer length one.',{structId:entry.structId});
   }
-  return {...observed,enabled:enable,entries:[{structure:structure.name,structId:entry.structId,outerLength:entry.outerLength??current?.outerLength??1}]};
+  return {...observed,enabled:enable,entries:[{structure:structure.name,structId:entry.structId,outerLength}]};
 }
 
 function updateTemplate(bytes,observed,desired){

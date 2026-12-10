@@ -4,7 +4,7 @@ import {isDeepStrictEqual} from 'node:util';
 import ts from 'typescript';
 import {z} from 'zod';
 import {fail,sha} from '../adapter.mjs';
-import {addButton,addGraph,listInterface} from '../scene-save.mjs';
+import {addButton,addGraph,addSignal,listInterface} from '../scene-save.mjs';
 import {achievementGraphBindingsSchema,validateAchievementGraphBindingsSource,verifyAchievementGraphBindings} from './achievement-graph-bindings.mjs';
 import {graphSlot,playerTemplateOf,readLevel} from './native-save-graph.mjs';
 import {copyNativeSaveRegistration,copyNativeSaveRegistrationSchema} from './native-save-registration.mjs';
@@ -21,6 +21,9 @@ export const createNativeSaveSchema=z.object({
   member:z.string().min(1).max(200),
   playerGraph:z.object({name:z.string().regex(/^[A-Za-z0-9_]{1,60}$/),code:z.string().min(1).max(200000)}).strict(),
   button:z.object({name:z.string().min(1).max(30),key:z.number().int().min(1).max(60),position:coordinates.optional()}).strict().optional(),
+  signals:z.array(z.object({name:z.string().min(1).max(30),
+    parameters:z.array(z.object({name:z.string().min(1).max(30),type:z.enum(['integer','integerList'])}).strict()).max(20),
+  }).strict()).min(1).max(99).optional(),
   achievementBindings:achievementGraphBindingsSchema.optional(),
   testCopyConfirmed,outputName,
 }).strict();
@@ -130,9 +133,11 @@ function checkCandidate(bytes,original,stageBytes,registration,mounted,built,but
   'The candidate altered an existing graph.');
   const config=inspectSaveConfigBytes('candidate.gil',bytes);
   readback(!config.issues.length&&isDeepStrictEqual(config.templates,registration.templates)&&
-    isDeepStrictEqual(config.structures,registration.structures),'The final native registration differs from the staged registration.');
+    isDeepStrictEqual(config.structures,registration.structures)&&
+    isDeepStrictEqual(config.nativeSaveSlot,registration.nativeSaveSlot)&&
+    config.nativeSaveSlot?.slotKey===built.slotKey,'The final native registration differs from the staged registration.');
   if(button)checkButton(final.payload,button);
-  return {changedRootFields,template:config.templates[0],capacity:config.capacity};
+  return {changedRootFields,template:config.templates[0],nativeSaveSlot:config.nativeSaveSlot,capacity:config.capacity};
 }
 
 function recheckPublicationInputs(request,inputs,resolvePath,output){
@@ -204,6 +209,10 @@ export async function createNativeSave(args,{workspace,resolvePath,buildGraph}){
       const registration=copyNativeSaveRegistration({target:staged.target,donor:staged.donor,
         testCopyConfirmed:true,outputName:'registered'},scratch);
       let mapPath=registration.mapPath;
+      for(const [index,signal] of (request.signals??[]).entries()){
+        stage='signal-registration';
+        mapPath=addSignal({mapPath,...signal,outputName:'signal-'+index},scratch).mapPath;
+      }
       if(request.button){
         stage='button';
         const added=addButton({mapPath,...request.button,outputName:'button'},scratch);

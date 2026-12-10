@@ -103,3 +103,18 @@ test('a donor revision change during staged verification prevents publication',a
   assert.throws(()=>copyNativeSaveRegistration(args,workspace),{code:'NATIVE_SAVE_REGISTRATION_SOURCE_CHANGED'});
   assert.deepEqual(fs.readdirSync(path.join(workspace,'scenes','saves')),[]);
 });
+
+test('an enabled RunSave integer-list donor transfers its single bound row without changing its bytes',async t=>{
+  const {copyNativeSaveRegistration}=await import('../src/scene/native-save-registration.mjs');
+  const donorBytes=nativeSaveRegistrationWitness({integerListStructure:true,listDefault:[0,0]});
+  const {args,workspace}=experiment(t,{donorBytes});
+  const result=copyNativeSaveRegistration(args,workspace);
+  assert.deepEqual(result.nativeSaveSlot,{
+    templateId:args.donor.templateId,structId:args.donor.structId,slotKey:'1_chip_1',outerLength:1,
+  });
+  assert.deepEqual(result.structures[0].fields[0].default,[0,0]);
+  assert.equal(result.structures[0].fields[0].innerLength,null);
+  const output=container(fs.readFileSync(result.mapPath)), donor=container(donorBytes);
+  assert.deepEqual(one(output,31),one(donor,31));
+  assert.deepEqual(one(one(output,10),6),one(one(donor,10),6));
+});

@@ -35,6 +35,30 @@ function hasNumber(bytes, id, value) {
   return match.length === 1 && match[0].wire === 0 && match[0].value === value;
 }
 
+function isPinIndex(index, direction, number) {
+  const explicit = fields(index).some(part => part.id === 2);
+  return hasNumber(index, 1, direction) && (explicit ? hasNumber(index, 2, number) : number === 0n);
+}
+
+function indexedPins(node, direction, number) {
+  return messages(node, 4).filter(pin => messages(pin, 1).some(index => isPinIndex(index, direction, number)));
+}
+
+export function nativeSaveVariableName(node) {
+  const matches = indexedPins(node, 3n, 1n);
+  if (matches.length !== 1 || !hasNumber(matches[0], 4, 6n) || messages(matches[0], 5).length) {
+    throw new Error('Expected one fixed native variable-name pin.');
+  }
+  const [pin] = matches;
+  one(pin, 1);
+  const base = one(pin, 3), value = one(base, 105);
+  if (!hasNumber(base, 1, 5n)) throw new Error('Expected a native variable-name string.');
+  const name = utf8.decode(one(value, 1));
+  return {name, withName(next) {
+    return replace(pin, 3, 2, replace(base, 105, 2, replace(value, 1, 2, Buffer.from(next))));
+  }};
+}
+
 function readLevel(bytes) {
   const payload = container(bytes);
   if (bytes.readUInt32BE(4) !== 1 || bytes.readUInt32BE(12) !== 2 ||
@@ -115,55 +139,114 @@ function sameContext(target, witness) {
   }
 }
 
+function mountsFor(entry, componentField, graphId) {
+  return messages(entry, componentField).flatMap(component => {
+    const bodies = messages(component, 13);
+    return bodies.flatMap(body => messages(body, 1).flatMap(group => messages(group, 1)))
+      // Select every locator that mentions the target before checking for singular fields.
+      .filter(mount => fields(mount).some(part => part.id === 2 && part.wire === 0 && part.value === graphId))
+      .map(mount => ({component, bodies, mount}));
+  });
+}
+
 function playerTemplateOf(payload, graphId) {
   const templates = messages(one(payload, 4), 1);
   const target = BigInt(graphId);
   const matches = [];
   for (const entry of templates) {
-    for (const component of messages(entry, 7)) {
-      const bodies = messages(component, 13);
-      for (const mount of bodies.flatMap(body => messages(body, 1).flatMap(group => messages(group, 1)))) {
-        // Select every locator that mentions the target before checking for singular fields.
-        if (!fields(mount).some(part => part.id === 2 && part.wire === 0 && part.value === target)) continue;
-        if (one(mount, 2, 0) !== target || one(mount, 1, 0) !== 1n || one(mount, 501, 0) !== 20000n ||
-            bodies.length !== 1 || one(component, 1, 0) !== 3n || one(entry, 2, 0) !== 1000000n) {
-          throw new Error('Unexpected player mount.');
-        }
-        const id = one(entry, 1, 0);
-        if (id < 1n || id > 0xffffffffn) throw new Error('Unexpected player template ID.');
-        matches.push(Number(id));
+    for (const {component, bodies, mount} of mountsFor(entry, 7, target)) {
+      if (one(mount, 2, 0) !== target || one(mount, 1, 0) !== 1n || one(mount, 501, 0) !== 20000n ||
+          bodies.length !== 1 || one(component, 1, 0) !== 3n || one(entry, 2, 0) !== 1000000n) {
+        throw new Error('Unexpected player mount.');
       }
+      const id = one(entry, 1, 0);
+      if (id < 1n || id > 0xffffffffn) throw new Error('Unexpected player template ID.');
+      matches.push(Number(id));
     }
   }
   if (matches.length !== 1 || !matches[0]) throw new Error('Expected exactly one enabled player-template mount.');
   return matches[0];
 }
 
-function verifyNativeContext(target, witnessGraph, mapPath, graphId) {
+function ordinaryPlayerVariables(payload, playerTemplateId) {
+  const player = messages(one(payload, 4), 1).filter(template =>
+    hasNumber(template, 1, BigInt(playerTemplateId)) && hasNumber(template, 2, 1000000n));
+  // Match the player template's ordinary variable component rather than a graph-local name.
+  if (player.length !== 1) throw new Error('The ordinary player variables have an ambiguous template.');
+  return messages(player[0], 8).filter(record => hasNumber(record, 1, 1n))
+    .flatMap(record => messages(record, 11).flatMap(body => messages(body, 1))).map(record => ({
+      name: utf8.decode(one(record, 2)), type: one(record, 3, 0),
+    }));
+}
+
+function usesPlayerCreationReceiver(node, nodes, payload, graphId) {
+  const input = indexedPins(node, 3n, 0n);
+  if (input.length !== 1 || !isPinIndex(one(input[0], 1), 3n, 0n) || !hasNumber(input[0], 4, 1n) ||
+      messages(input[0], 5).length !== 1) return false;
+  const edge = one(input[0], 5), id = one(edge, 1, 0), output = one(edge, 2);
+  if (!output.equals(one(edge, 3)) || !isPinIndex(output, 4n, 0n)) return false;
+  const sources = nodes.filter(candidate => hasNumber(candidate, 1, id));
+  if (sources.length !== 1) return false;
+  const [source] = sources, generic = one(source, 2), concrete = one(source, 3);
+  if (![generic, concrete].every(header => hasNumber(header, 1, 10001n) && hasNumber(header, 2, 20000n) &&
+      hasNumber(header, 3, 22000n) && hasNumber(header, 5, 71n))) return false;
+  const ports = indexedPins(source, 4n, 0n);
+  if (ports.length !== 1 || !hasNumber(ports[0], 4, 1n) ||
+      !isPinIndex(one(ports[0], 1), 4n, 0n) || !isPinIndex(one(ports[0], 2), 4n, 0n)) return false;
+  // A placed entity can run the same graph and fire the same creation event.
+  const placed = messages(payload, 5).flatMap(section => messages(section, 1));
+  return !placed.some(entry => mountsFor(entry, 6, BigInt(graphId)).length);
+}
+
+function verifyNativeVariableNames(nodes, affiliations, {structId, slotKey}, ordinaryVariables, payload, graphId) {
+  for (const node of nodes) {
+    const descriptors = messages(node, 10);
+    const matches = descriptors.filter(info => hasNumber(info, 2, 175n) &&
+      messages(info, 100).some(binding => hasNumber(binding, 1, BigInt(structId))) &&
+      [22n, 50n].includes(one(one(info, 1), 5, 0)));
+    if (!matches.length) continue;
+    const [info] = matches;
+    if (descriptors.length !== 1 || !one(node, 2).equals(one(info, 1)) ||
+        !messages(node, 4).some(pin => hasNumber(pin, 4, 26n)) ||
+        !affiliations.some(affiliation => one(affiliation, 1).equals(info))) {
+      throw new Error('The typed native Get or Set is missing its matching graph affiliation.');
+    }
+    const {name} = nativeSaveVariableName(node);
+    if (name === slotKey) continue;
+    const declarations = ordinaryVariables.filter(variable => variable.name === name);
+    if (declarations.length === 1 && declarations[0].type === 26n && usesPlayerCreationReceiver(node, nodes, payload, graphId)) continue;
+    throw new Error('The native Get or Set witness must use the enabled slot key.');
+  }
+}
+
+function verifyNativeContext(target, witnessGraph, mapPath, graphId, {checkVariableNames = false} = {}) {
   try {
     const config = inspectSaveConfigBytes(mapPath, target.bytes);
-    const template = config.templates[0], entry = template?.entries?.[0];
-    const structure = config.structures.find(row => row.structId === entry?.structId);
+    const {nativeSaveSlot} = config;
+    const structure = config.structures.find(row => row.structId === nativeSaveSlot?.structId);
     const roles = structure?.nodeReferencesByGraphType[20000];
-    if (config.issues.length || config.templateStatus !== 'observed' || config.structureStatus !== 'observed' ||
-        config.templates.length !== 1 || template.libraryRegistered !== true || template.enabled !== true ||
-        template.entries?.length !== 1 || structure?.libraryRegistered !== true ||
+    if (!nativeSaveSlot || structure?.libraryRegistered !== true ||
         !['assemble', 'split', 'modify'].every(role => roles?.[role]?.length === 1)) {
       throw new Error('Expected a known enabled template, one bound registered slot and server structure definitions.');
     }
     const playerTemplateId = playerTemplateOf(target.payload, graphId);
+    const ordinaryVariables = ordinaryPlayerVariables(target.payload, playerTemplateId);
+    if (ordinaryVariables.some(variable => variable.name === nativeSaveSlot.slotKey)) {
+      throw new Error('An ordinary player variable conflicts with the enabled native slot key.');
+    }
     const affiliations = messages(witnessGraph, 7);
     if (!affiliations.length) throw new Error('The witness graph has no native affiliations.');
     const nodes = messages(witnessGraph, 3);
     for (const affiliation of affiliations) {
       const info = one(affiliation, 1), source = one(info, 1);
-      if (one(one(info, 100), 1, 0) !== BigInt(entry.structId) || !one(affiliation, 3).length ||
+      if (one(one(info, 100), 1, 0) !== BigInt(nativeSaveSlot.structId) || !one(affiliation, 3).length ||
           !nodes.some(node => messages(node, 10).some(usage => usage.equals(info)) &&
             one(node, 2).equals(source) && messages(node, 4).some(pin => hasNumber(pin, 4, 26n)))) {
         throw new Error('The witness affiliation is not tied to an observed native structure-list node.');
       }
     }
-    return {templateId: template.templateId, structId: entry.structId, playerTemplateId};
+    if (checkVariableNames) verifyNativeVariableNames(nodes, affiliations, nativeSaveSlot, ordinaryVariables, target.payload, graphId);
+    return {templateId: nativeSaveSlot.templateId, structId: nativeSaveSlot.structId, slotKey: nativeSaveSlot.slotKey, playerTemplateId};
   } catch (error) {
     fail('NATIVE_SAVE_GRAPH_UNSUPPORTED', 'Cannot verify the native graph registration and player binding.', {reason: error.message});
   }
@@ -187,7 +270,7 @@ export function copyNativeSaveGraph(args, workspace) {
   if (!sameContext(targetContext, witnessSlot.withGraph(empty))) {
     fail('NATIVE_SAVE_GRAPH_CONTEXT_MISMATCH', 'The target and witness level context differs outside the selected graph.');
   }
-  const binding = verifyNativeContext(target, witnessSlot.bytes, mapPath, graphId);
+  const binding = verifyNativeContext(target, witnessSlot.bytes, mapPath, graphId, {checkVariableNames: true});
   const candidate = wrap(target.bytes, targetSlot.withGraph(witnessSlot.bytes));
   const outputSha256 = sha(candidate), graphSha256 = sha(witnessSlot.bytes);
   return publishVerifiedSaveCopy({

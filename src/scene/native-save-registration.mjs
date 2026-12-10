@@ -3,7 +3,7 @@ import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail,sha} from '../adapter.mjs';
-import {inspectSaveConfigBytes} from './save-config.mjs';
+import {inspectSaveConfigBytes,nativeSaveMemberType} from './save-config.mjs';
 import {publishVerifiedSaveCopy} from './save-copy.mjs';
 import {container,field,fields,one,replace,varint,wrap} from './wire.mjs';
 
@@ -56,15 +56,10 @@ function readPinnedLevel(receipt,side) {
 }
 
 function checkDonorBinding(config,{templateId,structId}) {
-  const [template]=config.templates,[structure]=config.structures;
-  const member=structure?.fields[0];
-  if(config.issues.length||config.templateStatus!=='observed'||config.structureStatus!=='observed'||
-      config.templates.length!==1||config.structures.length!==1||config.enabledTemplateId!==templateId||
-      template.templateId!==templateId||template.libraryRegistered!==true||template.enabled!==true||
-      template.entries?.length!==1||template.entries[0].structId!==structId||
-      structure.structId!==structId||structure.libraryRegistered!==true||structure.nodeReferenceStatus!=='observed'||
-      structure.fields.length!==1||member.typeId!==3||member.defaultStatus!=='observed'||member.default!==0) {
-    fail(`${prefix}_DONOR_UNSUPPORTED`,'The donor must have the declared enabled template with one registered slot and a zero-default integer structure.',{templateId,structId});
+  const {nativeSaveSlot,templates:[template],structures:[structure]}=config;
+  if(nativeSaveSlot?.templateId!==templateId||nativeSaveSlot.structId!==structId||
+      config.structures.length!==1||structure.structId!==structId||nativeSaveMemberType(structure)===null) {
+    fail(`${prefix}_DONOR_UNSUPPORTED`,'Expected the declared enabled single slot with a zero-default integer structure or RunSave.data.',{templateId,structId});
   }
   return {template,structure};
 }

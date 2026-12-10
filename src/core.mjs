@@ -449,6 +449,8 @@ export class Service {
       mapPath,mapBytes,mapping:achievementBindings,graphs:[{graphId:request.graphId,code}],
     });
     const compiledCode=prepared?.graphs[0].code??code,compiledCodeSha256=prepared?sha(compiledCode):codeSha256;
+    const signalFaults=signalDeclarationFaults({mapPath,mapBytes,code:compiledCode});
+    if(signalFaults.length)fail('SIGNAL_PARAMETERS_DIFFER',signalFaults[0].problem,{graphId:request.graphId,signals:signalFaults});
     const workspace=assertIsolatedSaveWorkspace(this.workspace);
     const scratch=fs.mkdtempSync(path.join(workspace,'.native-save-build-'));
     const projectId='graph';

@@ -5,10 +5,12 @@ import path from 'node:path';
 import test from 'node:test';
 import {sha} from '../../src/adapter.mjs';
 import {Service} from '../../src/core.mjs';
+import {addGraph, addSignal, clientScriptSignalHeads, listSignals, signalType} from '../../src/scene-save.mjs';
+import {graphSlot, readLevel} from '../../src/scene/native-save-graph.mjs';
 import {inspectAchievementBytes} from '../../src/scene/achievements.mjs';
-import {container, field, one, replace, wrap} from '../../src/scene/wire.mjs';
+import {container, field, fields, one, replace, wrap} from '../../src/scene/wire.mjs';
 import {invokeTool, toolRegistry} from '../../src/tool-registry.mjs';
-import {crossLevelSaveBuild, ids} from '../fixtures/native-save-build.mjs';
+import {crossLevelSaveBuild, ids, runSaveWitnessGraph, targetName} from '../fixtures/native-save-build.mjs';
 import {
   nativeSaveRegistrationTarget,
   nativeSaveRegistrationWitness,
@@ -163,4 +165,163 @@ test('MCP native create rejects a changed staged achievement domain even when th
   assert.equal(response.structuredContent.error.details.compositionStage, 'achievement-bindings');
   assert.deepEqual(candidateFiles(), initial);
   assert.deepEqual(scratchEntries(), []);
+});
+
+test('MCP native create composes a guarded RunSave whole-list graph with the existing compiler', async t => {
+  const {args, tool, add, scratchEntries} = setup(t);
+  const workspace = path.dirname(args.target.mapPath);
+  const donor = add('list-registration', nativeSaveRegistrationWitness({integerListStructure: true, listDefault: [0, 0]}),
+    nativeSaveRegistrationWitnessIdentity);
+  const mounted = addGraph({mapPath: donor.mapPath, name: 'TypedListWitness', attachToPrefab: 'player',
+    outputName: 'witness-mounted'}, workspace);
+  const bytes = fs.readFileSync(mounted.mapPath);
+  const slot = graphSlot(readLevel(bytes).payload, mounted.graphId);
+  const witness = add('list-witness', wrap(bytes, slot.withGraph(runSaveWitnessGraph(slot.header, slot.name))), {
+    levelIdentity: donor.levelIdentity, graphId: mounted.graphId,
+  });
+  const playerGraph = {...args.playerGraph, code: `import {g} from 'genshin-ts/runtime/core';
+g.server({id: __MCP_GRAPH_ID__, name: __MCP_GRAPH_NAME__}).on('whenUiControlGroupIsTriggered', (event, f) => {
+  const player = event.eventSourceEntity;
+  f.setCustomVariable(player, '__MCP_NATIVE_SAVE_WRITE__', [event.uiControlGroupIndex, -17n], false);
+  const rows = f.getCustomVariable(player, '__MCP_NATIVE_SAVE_ROW_COUNT__').asType('int_list');
+  if (f.getListLength(rows) > 0n) {
+    const data = f.getCustomVariable(player, '__MCP_NATIVE_SAVE_READ__').asType('int_list');
+    f.printString(f.dataTypeConversion(f.getListLength(data), 'str'));
+  }
+  f.setAchievementProgressTally(player, achievementSerial('probe.first'), 1n);
+});`};
+  const {achievementBindings} = withAchievementBindings(args);
+  const result = await invokeTool(tool, {...args, donor, witness, member: 'data', playerGraph, achievementBindings});
+  assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+  assert.deepEqual(result.structuredContent.nativeSaveSlot,{
+    templateId: donor.templateId, structId: donor.structId, slotKey: '1_chip_1', outerLength: 1,
+  });
+  assert.equal(result.structuredContent.verification.runtime, 'unknown');
+  assert.equal(result.structuredContent.achievementBindingVerification.status, 'static-readback-verified');
+  assert.equal(sha(fs.readFileSync(result.structuredContent.mapPath)), result.structuredContent.outputSha256);
+  assert.deepEqual(scratchEntries(), []);
+});
+
+const dataSignals = [
+  {name: 'NativeWrite', parameters: [{name: 'data', type: 'integerList'}]},
+  {name: 'NativeStored', parameters: [{name: 'data', type: 'integerList'}]},
+];
+
+function signalledRunSaveSource(id, name) {
+  return `import {g, defineSignal} from 'genshin-ts/runtime/core';
+const Write = defineSignal('NativeWrite', [['data', 'int_list']] as const);
+const Stored = defineSignal('NativeStored', [['data', 'int_list']] as const);
+const Ack = defineSignal('client:NativeStored', [['player', 'entity'], ['data', 'int_list']] as const);
+g.server({id: ${id}, name: ${name}}).onSignal(Write, (event, f) => {
+  const player = event.signalSourceEntity;
+  f.setCustomVariable(player, '__MCP_NATIVE_SAVE_WRITE__', event.params.data, false);
+  const rows = f.getCustomVariable(player, '__MCP_NATIVE_SAVE_ROW_COUNT__').asType('int_list');
+  if (f.getListLength(rows) === 1n) {
+    const data = f.getCustomVariable(player, '__MCP_NATIVE_SAVE_READ__').asType('int_list');
+    f.sendSignal(Stored, data);
+    f.sendSignal(Ack, player, data);
+  }
+});`;
+}
+
+function registeredRunSave(t, changeDefinition = bytes => bytes) {
+  const {args, service, add} = setup(t);
+  const workspace = path.dirname(args.target.mapPath);
+  const {target, witness, witnessLevelIdentity} = crossLevelSaveBuild({
+    integerListStructure: true, targetLength: 1, witnessLength: 1,
+  });
+  const registered = (name, bytes) => {
+    const seed = add(name, bytes);
+    const mapPath = dataSignals.reduce((file, signal) =>
+      addSignal({mapPath: file, ...signal}, workspace).mapPath, seed.mapPath);
+    return add(name + '-registered', changeDefinition(fs.readFileSync(mapPath)));
+  };
+  const targetInput = registered('signal-target', target);
+  const witnessInput = registered('signal-witness', witness);
+  return {service, request: {
+    ...targetInput, witnessMapPath: witnessInput.mapPath, witnessSha256: witnessInput.sourceSha256,
+    levelIdentity: ids.level, witnessLevelIdentity, graphId: ids.target, witnessGraphId: ids.witness,
+    binding: {templateId: ids.template, structId: ids.structure, member: 'data'},
+    protocol: 'native-save-v1', testCopyConfirmed: true,
+    code: signalledRunSaveSource(ids.target, JSON.stringify(targetName)),
+  }};
+}
+
+test('RunSave lowers a real compiled integer-list signal listener and readback senders', async t => {
+  const {service, request} = registeredRunSave(t);
+  const built = await service.buildNativeSaveGraph(request);
+  assert.equal(built.verification.runtime, 'unknown');
+  assert.equal(built.slotKey, '1_chip_1');
+  assert.deepEqual(built.graph.signalReferences.map(({name, role}) => [name, role]),
+    [['NativeWrite', 'monitor'], ['NativeStored', 'send']]);
+  const bytes = fs.readFileSync(built.mapPath), graph = graphSlot(readLevel(bytes).payload, ids.target).bytes;
+  const {nodeId} = clientScriptSignalHeads(bytes).get('NativeStored');
+  const sent = fields(graph).filter(field => field.id === 3).filter(({data}) => one(one(data, 2), 5, 0) === BigInt(nodeId));
+  assert.equal(sent.length, 1);
+  assert.equal(one(one(sent[0].data, 3), 5, 0), BigInt(nodeId));
+});
+
+for (const [role, opcode, linkTag, pinTag, signalName] of [
+  ['monitor', 1002n, 102, 103, 'NativeWrite'],
+  ['client ACK', 1006n, 108, 102, 'NativeStored'],
+]) {
+  test('RunSave rejects a changed ' + role + ' definition even when both registries match', async t => {
+    const {service, request} = registeredRunSave(t, bytes => {
+      const root = container(bytes);
+      let changed = 0;
+      const library = fields(one(root, 10)).map(entry => {
+        if (entry.id !== 2) return entry.raw;
+        const definition = one(entry.data, 1), links = one(definition, 107);
+        if (!fields(links).some(part => part.id === 1 && part.value === opcode) ||
+            one(one(links, linkTag), 1).toString('utf8') !== signalName) return entry.raw;
+        const tampered = fields(definition).map(pin => {
+          if (pin.id !== pinTag || one(pin.data, 1).toString('utf8') !== 'data') return pin.raw;
+          changed++;
+          return field(pinTag, 2, replace(pin.data, 4, 2, signalType('integer', 'server')));
+        });
+        return field(2, 2, replace(entry.data, 1, 2, Buffer.concat(tampered)));
+      });
+      assert.equal(changed, 1);
+      return wrap(bytes, replace(root, 10, 2, Buffer.concat(library)));
+    });
+    await assert.rejects(service.buildNativeSaveGraph(request), {code: 'NATIVE_SAVE_BUILD_INVALID_STOCK'});
+  });
+}
+
+test('MCP native create stages only declared integer-list signals beside RunSave', async t => {
+  const {args, tool, add, candidateFiles} = setup(t);
+  const workspace = path.dirname(args.target.mapPath);
+  const donor = add('signal-list-registration', nativeSaveRegistrationWitness({integerListStructure: true, listDefault: [0, 0]}),
+    nativeSaveRegistrationWitnessIdentity);
+  const mounted = addGraph({mapPath: donor.mapPath, name: 'TypedListWitness', attachToPrefab: 'player'}, workspace);
+  const bytes = fs.readFileSync(mounted.mapPath);
+  const slot = graphSlot(readLevel(bytes).payload, mounted.graphId);
+  const witness = add('signal-list-witness', wrap(bytes, slot.withGraph(runSaveWitnessGraph(slot.header, slot.name))), {
+    levelIdentity: donor.levelIdentity, graphId: mounted.graphId,
+  });
+  const playerGraph = {...args.playerGraph, code: signalledRunSaveSource('__MCP_GRAPH_ID__', '__MCP_GRAPH_NAME__')};
+  const request = {...args, donor, witness, member: 'data', playerGraph, signals: dataSignals};
+  const initial = candidateFiles();
+  const invalid = await invokeTool(tool, {...request, playerGraph: {...playerGraph,
+    code: playerGraph.code.replace("['data', 'int_list']", "['data', 'int']")},
+  });
+  assert.equal(invalid.structuredContent.error.code, 'SIGNAL_PARAMETERS_DIFFER');
+  assert.deepEqual(candidateFiles(), initial);
+  const aliased = playerGraph.code.replace('g, defineSignal', 'g, defineSignal as declareSignal')
+    .replaceAll('defineSignal(', 'declareSignal(')
+    .replace("'NativeWrite', [['data', 'int_list']]", "'NativeWrite', [['other', 'int'], ['data', 'int_list']]");
+  const mismatchedPin = await invokeTool(tool, {...request, playerGraph: {...playerGraph, code: aliased}});
+  assert.equal(mismatchedPin.structuredContent.error.code, 'NATIVE_SAVE_BUILD_INVALID_STOCK');
+  assert.match(mismatchedPin.structuredContent.error.details.reason, /listener reads an incompatible signal output/);
+  assert.deepEqual(candidateFiles(), initial);
+  const {achievementBindings} = withAchievementBindings(args);
+  const combined = {...request, achievementBindings, playerGraph: {...playerGraph,
+    code: playerGraph.code.replace('f.sendSignal(Stored, data);',
+      "f.setAchievementProgressTally(player, achievementSerial('probe.first'), 1n);\n    f.sendSignal(Stored, data);")}};
+  const result = await invokeTool(tool, combined);
+  assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+  assert.deepEqual(listSignals({mapPath: result.structuredContent.mapPath}).signals, dataSignals.map(({name}) => name));
+  assert.equal(result.structuredContent.nativeSaveSlot.slotKey, '1_chip_1');
+  assert.equal(result.structuredContent.verification.runtime, 'unknown');
+  assert.equal(result.structuredContent.achievementBindingVerification.status, 'static-readback-verified');
 });
