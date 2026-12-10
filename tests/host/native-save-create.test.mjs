@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {sha} from '../../src/adapter.mjs';
 import {Service} from '../../src/core.mjs';
-import {addGraph, addSignal, clientScriptSignalHeads, listSignals} from '../../src/scene-save.mjs';
+import {addGraph, addSignal, clientScriptSignalHeads, listSignals, signalType} from '../../src/scene-save.mjs';
 import {graphSlot, readLevel} from '../../src/scene/native-save-graph.mjs';
 import {inspectAchievementBytes} from '../../src/scene/achievements.mjs';
 import {container, field, fields, one, replace, wrap} from '../../src/scene/wire.mjs';
@@ -224,23 +224,32 @@ g.server({id: ${id}, name: ${name}}).onSignal(Write, (event, f) => {
 });`;
 }
 
-test('RunSave lowers a real compiled integer-list signal listener and readback senders', async t => {
+function registeredRunSave(t, changeDefinition = bytes => bytes) {
   const {args, service, add} = setup(t);
   const workspace = path.dirname(args.target.mapPath);
   const {target, witness, witnessLevelIdentity} = crossLevelSaveBuild({
     integerListStructure: true, targetLength: 1, witnessLength: 1,
   });
-  const registered = ({mapPath}) => dataSignals.reduce((file, signal) =>
-    addSignal({mapPath: file, ...signal}, workspace).mapPath, mapPath);
-  const mapPath = registered(add('signal-target', target));
-  const witnessMapPath = registered(add('signal-witness', witness));
-  const built = await service.buildNativeSaveGraph({
-    mapPath, witnessMapPath, sourceSha256: sha(fs.readFileSync(mapPath)), witnessSha256: sha(fs.readFileSync(witnessMapPath)),
+  const registered = (name, bytes) => {
+    const seed = add(name, bytes);
+    const mapPath = dataSignals.reduce((file, signal) =>
+      addSignal({mapPath: file, ...signal}, workspace).mapPath, seed.mapPath);
+    return add(name + '-registered', changeDefinition(fs.readFileSync(mapPath)));
+  };
+  const targetInput = registered('signal-target', target);
+  const witnessInput = registered('signal-witness', witness);
+  return {service, request: {
+    ...targetInput, witnessMapPath: witnessInput.mapPath, witnessSha256: witnessInput.sourceSha256,
     levelIdentity: ids.level, witnessLevelIdentity, graphId: ids.target, witnessGraphId: ids.witness,
     binding: {templateId: ids.template, structId: ids.structure, member: 'data'},
     protocol: 'native-save-v1', testCopyConfirmed: true,
     code: signalledRunSaveSource(ids.target, JSON.stringify(targetName)),
-  });
+  }};
+}
+
+test('RunSave lowers a real compiled integer-list signal listener and readback senders', async t => {
+  const {service, request} = registeredRunSave(t);
+  const built = await service.buildNativeSaveGraph(request);
   assert.equal(built.verification.runtime, 'unknown');
   assert.equal(built.slotKey, '1_chip_1');
   assert.deepEqual(built.graph.signalReferences.map(({name, role}) => [name, role]),
@@ -251,6 +260,33 @@ test('RunSave lowers a real compiled integer-list signal listener and readback s
   assert.equal(sent.length, 1);
   assert.equal(one(one(sent[0].data, 3), 5, 0), BigInt(nodeId));
 });
+
+for (const [role, opcode, linkTag, pinTag, signalName] of [
+  ['monitor', 1002n, 102, 103, 'NativeWrite'],
+  ['client ACK', 1006n, 108, 102, 'NativeStored'],
+]) {
+  test('RunSave rejects a changed ' + role + ' definition even when both registries match', async t => {
+    const {service, request} = registeredRunSave(t, bytes => {
+      const root = container(bytes);
+      let changed = 0;
+      const library = fields(one(root, 10)).map(entry => {
+        if (entry.id !== 2) return entry.raw;
+        const definition = one(entry.data, 1), links = one(definition, 107);
+        if (!fields(links).some(part => part.id === 1 && part.value === opcode) ||
+            one(one(links, linkTag), 1).toString('utf8') !== signalName) return entry.raw;
+        const tampered = fields(definition).map(pin => {
+          if (pin.id !== pinTag || one(pin.data, 1).toString('utf8') !== 'data') return pin.raw;
+          changed++;
+          return field(pinTag, 2, replace(pin.data, 4, 2, signalType('integer', 'server')));
+        });
+        return field(2, 2, replace(entry.data, 1, 2, Buffer.concat(tampered)));
+      });
+      assert.equal(changed, 1);
+      return wrap(bytes, replace(root, 10, 2, Buffer.concat(library)));
+    });
+    await assert.rejects(service.buildNativeSaveGraph(request), {code: 'NATIVE_SAVE_BUILD_INVALID_STOCK'});
+  });
+}
 
 test('MCP native create stages only declared integer-list signals beside RunSave', async t => {
   const {args, tool, add, candidateFiles} = setup(t);

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail, inject, inspectBytes, sha} from '../adapter.mjs';
-import {appendSignalRegistration, listSignals, signalWords} from '../scene-save.mjs';
+import {appendSignalRegistration, listSignals, signalRecords, signalWords} from '../scene-save.mjs';
 import {achievementGraphBindingsSchema, validateAchievementGraphBindingsSource, verifyAchievementGraphBindings} from './achievement-graph-bindings.mjs';
 import {crossLevelTemplates, verifyCrossLevelContext, verifyCrossLevelRoles, verifyEmittedWitnessReferences} from './native-save-cross-level.mjs';
 import {graphSlot, nativeSaveVariableName, playerTemplateOf, readLevel, verifyNativeContext} from './native-save-graph.mjs';
@@ -316,16 +316,54 @@ function stockSignal(raw, node, ir, registered) {
   return {name: signal, role: client ? 'sendToScript' : 'send'};
 }
 
-function resolveStockSignals(target, gia, graphId, stock, signals) {
+function verifySignalDefinitions(library, definition, script, parameters) {
+  const {name, nodeIds: {send, monitor, sendServer}} = definition;
+  const heads = [send, monitor, sendServer, ...(script ? [script] : [])];
+  checked(heads.every(head => head?.nodeId > 0) && new Set(heads.map(head => head.nodeId)).size === heads.length,
+    'The registered signal has missing or ambiguous definition IDs.');
+  const expected = signalRecords({name, send: send.nodeId, listen: monitor.nodeId, client: sendServer.nodeId,
+    script: script?.nodeId, parameters, serial: 1});
+  const candidates = messages(library, 2).flatMap(group => messages(group, 1));
+  const actual = heads.map(head => {
+    const matching = candidates.filter(candidate => int(one(one(candidate, 4), 1), 5) === head.nodeId);
+    checked(matching.length === 1, 'The signal definition is absent or repeated in the level.');
+    return matching[0];
+  });
+  const parameterPins = body => [102, 103].flatMap(tag =>
+    messages(body, tag).map(pin => [tag, one(pin, 1), one(pin, 3), one(pin, 4)]));
+  for (const [index, body] of actual.entries()) {
+    const known = expected.definitions[index];
+    same(one(one(body, 4), 1), one(one(known, 4), 1), 'The signal definition header differs from its role.');
+    same(one(body, 107), one(known, 107), 'The signal definition links differ from its registration.');
+    // The client-to-server list type uses a different number from the server
+    // type. Compare each direction with its own observed pin layout.
+    same(parameterPins(body), parameterPins(known), 'The signal definition parameter pins differ from its registration.');
+  }
+  const entries = messages(one(library, 5), 3).filter(row => readText(row, 3) === name);
+  checked(entries.length === 1, 'Expected one signal registration row for the compiled node.');
+  const row = entries[0];
+  for (const tag of [1, 2, 7]) same(one(row, tag), one(expected.register, tag), 'The signal registration row points to a different definition.');
+  const parameterSerials = [[102, 0], [103, 3], [102, 0]].map(([tag, first], role) =>
+    messages(actual[role], tag).slice(first).map(pin => int(pin, 8)));
+  messages(row, 4).forEach((parameter, index) => same([4, 5, 6].map(tag => int(parameter, tag)),
+    parameterSerials.map(serials => serials[index]), 'The signal registration row points to a different parameter pin.'));
+}
+
+function resolveStockSignals(target, gia, graphId, stock, signals, registered) {
   if (!signals.size) return;
   const definitions = new Map(inspectBytes(target).signals.map(row => [row.name, row]));
   const scripts = clientScriptSignalHeads(target);
+  const library = one(container(target), 10);
+  for (const name of new Set([...signals.values()].map(signal => signal.name))) {
+    const definition = definitions.get(name);
+    checked(definition, 'The native graph signal does not resolve to a level definition.');
+    verifySignalDefinitions(library, definition, scripts.get(name), registered.parameters?.[name] ?? []);
+  }
   const resolved = nodes(graphSlot(readLevel(inject(target, gia, graphId)).payload, graphId).bytes);
   for (const [index, {name, role}] of signals) {
     const definition = definitions.get(name);
     const head = role === 'sendToScript' ? scripts.get(name) : definition?.nodeIds[role];
-    checked(head?.class === 10001 && head.type === 20000 && head.kind === 22001 &&
-      definition?.definitionFingerprints[role === 'sendToScript' ? 'send' : role]?.status === 'observed',
+    checked(head?.class === 10001 && head.type === 20000 && head.kind === 22001,
     'The native graph signal does not resolve to a known level definition.');
     const raw = resolved.get(index);
     for (const tag of [2, 3]) matchHeader(one(raw, tag), head.nodeId, 22001);
@@ -372,7 +410,7 @@ function stockProgram(gia, irBytes, slot, graphId, memberType, target) {
       signals.set(index, stockSignal(raw, irNode, ir, registered));
     }
   }
-  resolveStockSignals(target.bytes, gia, graphId, stock, signals);
+  resolveStockSignals(target.bytes, gia, graphId, stock, signals, registered);
   const select = (type, marker, familyId) => {
     const matches = ir.nodes.filter(node => node.type === type && node.args?.[1]?.type === 'str' && node.args[1].value === marker);
     checked(matches.length === 1 && family(stock.get(matches[0].id)) === familyId, 'Expected one marked Get and one marked Set.');
