@@ -209,33 +209,33 @@ function buildRunSaveNineRoleDefinitions({structId, roleNodeIds}) {
     if (gt === 20000 && role === 104) {
       assembleInputPinSerial = pinSerial;
       rolePins = [
-        msg(102, str(1, 'data'), msg(3, buildPinIndex(3, 0)), buildServerIntListPinType(), num(8, pinSerial++)),
-        msg(103, str(1, '结构体'), msg(3, buildPinIndex(4, 0)), buildServerStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
+        msg(102, str(1, 'data'), num(2, 1), msg(3, buildPinIndex(3, 0)), buildServerIntListPinType(), num(8, pinSerial++)),
+        msg(103, str(1, 'RunSave'), num(2, 1), msg(3, buildPinIndex(4, 0)), buildServerStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
       ];
     } else if (gt === 20000 && role === 105) {
       splitInputPinSerial = pinSerial;
       rolePins = [
-        msg(102, str(1, '结构体'), msg(3, buildPinIndex(3, 0)), buildServerStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
-        msg(103, str(1, 'data'), msg(3, buildPinIndex(4, 0)), buildServerIntListPinType(), num(8, pinSerial++)),
+        msg(102, str(1, 'RunSave'), num(2, 1), msg(3, buildPinIndex(3, 0)), buildServerStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
+        msg(103, str(1, 'data'), num(2, 1), msg(3, buildPinIndex(4, 0)), buildServerIntListPinType(), num(8, pinSerial++)),
       ];
     } else if (gt === 20000 && role === 106) {
       rolePins = [
-        msg(100, num(2, 1), msg(3, buildPinIndex(1, 0)), num(8, pinSerial++)),
-        msg(101, num(2, 1), msg(3, buildPinIndex(2, 0)), num(8, pinSerial++)),
-        msg(102, str(1, '结构体'), msg(3, buildPinIndex(3, 0)), buildServerStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
+        msg(100, num(2, 1), msg(3, buildPinIndex(1, 0)), msg(4), num(8, pinSerial++)),
+        msg(101, num(2, 1), msg(3, buildPinIndex(2, 0)), msg(4), num(8, pinSerial++)),
+        msg(102, str(1, 'RunSave'), num(2, 1), msg(3, buildPinIndex(3, 0)), buildServerStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
         msg(102, str(1, '修改对象'), msg(4), msg(5, num(1, 16)), num(8, pinSerial++)),
-        msg(102, str(1, 'data'), msg(3, buildPinIndex(3, 1)), buildServerIntListPinType(), msg(5, num(1, 15)), num(8, pinSerial++)),
-        msg(102, str(1, '是否设置_data'), msg(3, buildPinIndex(3, 2)), msg(4, num(1, 6), num(4, 4), msg(101, num(1, 1))), msg(5, num(1, 14)), num(8, pinSerial++)),
+        msg(102, str(1, 'data'), num(2, 1), msg(3, buildPinIndex(3, 1)), buildServerIntListPinType(), msg(5, num(1, 15)), num(8, pinSerial++)),
+        msg(102, str(1, '是否设置_data'), num(2, 1), msg(3, buildPinIndex(3, 2)), msg(4, num(1, 6), num(4, 4), msg(101, num(1, 1))), msg(5, num(1, 14)), num(8, pinSerial++)),
       ];
     } else if (role === 104) {
       rolePins = [
-        msg(102, str(1, 'data'), msg(3, buildPinIndex(3, 0)), buildClientIntListPinType(), num(8, pinSerial++)),
-        msg(103, str(1, '结构体'), msg(3, buildPinIndex(4, 0)), buildClientStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
+        msg(102, str(1, 'data'), num(2, 1), msg(3, buildPinIndex(3, 0)), buildClientIntListPinType(), num(8, pinSerial++)),
+        msg(103, str(1, 'RunSave'), num(2, 1), msg(3, buildPinIndex(4, 0)), buildClientStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
       ];
     } else {
       rolePins = [
-        msg(102, str(1, '结构体'), msg(3, buildPinIndex(3, 0)), buildClientStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
-        msg(103, str(1, 'data'), msg(3, buildPinIndex(4, 0)), buildClientIntListPinType(), num(8, pinSerial++)),
+        msg(102, str(1, 'RunSave'), num(2, 1), msg(3, buildPinIndex(3, 0)), buildClientStructPinType(structId), msg(5, num(1, 13)), num(8, pinSerial++)),
+        msg(103, str(1, 'data'), num(2, 1), msg(3, buildPinIndex(4, 0)), buildClientIntListPinType(), num(8, pinSerial++)),
       ];
     }
 
@@ -296,12 +296,19 @@ function buildAffiliationF3(family, structId) {
   const t1 = msg(4, num(3, 1), num(4, 1));
   const t3 = msg(4, num(1, 2), num(3, 3), num(4, 3));
   const t4 = msg(4, num(1, 6), num(3, 4), num(4, 4), msg(101, num(1, 1)));
+  const t4DefaultTrue = msg(4,
+    num(1, 6),
+    msg(2, num(1, 6), num(2, 1), msg(4, num(1, 1), msg(100, num(1, 4))), msg(106, num(1, 1))),
+    num(3, 4),
+    num(4, 4),
+    num(6, 1),
+    msg(101, num(1, 1)));
   const t6 = msg(4, num(1, 5), num(3, 6), num(4, 6));
   const t25 = msg(4, num(1, 10001), num(3, 25), num(4, 25), msg(104, num(2, structId)));
   const t26 = msg(4, num(1, 10002), num(3, 26), num(4, 26),
     msg(102, msg(1, num(1, 10001), msg(104, num(2, structId)))));
 
-  const typeMap = {1: t1, 3: t3, 4: t4, 6: t6, 25: t25, 26: t26};
+  const typeMap = {1: t1, 3: t3, 4: t4, '4_true': t4DefaultTrue, 6: t6, 25: t25, 26: t26};
   const pinDef = (kind, idx, type) => msg(kind === 3 ? 102 : 103, num(2, 1), msg(3, buildPinIndex(kind, idx)), typeMap[type]);
 
   const flowPins = family === 22
@@ -313,7 +320,7 @@ function buildAffiliationF3(family, structId) {
     142: [[3, 0, 26], [4, 0, 3]],
     128: [[3, 0, 26], [3, 1, 3], [4, 0, 25]],
     169: [[3, 0, 3], ...Array.from({length: 100}, (_, i) => [3, i + 1, 25]), [4, 0, 26]],
-    22: [[3, 0, 1], [3, 1, 6], [3, 2, 26], [3, 3, 4], [3, 4, 4]],
+    22: [[3, 0, 1], [3, 1, 6], [3, 2, 26], [3, 3, 4], [3, 4, '4_true']],
   }[family];
 
   return msg(3, ...flowPins, ...descriptors.map(([kind, idx, type]) => pinDef(kind, idx, type)));
@@ -368,7 +375,16 @@ function buildProtocolWitnessGraphBody({
     return msg(3, num(1, nodeId), field(2, 2, h), field(3, 2, h), ...ports);
   };
 
-  const slotKeyVal = msg(3, num(1, 5), msg(105, str(1, nativeSaveSlotKey)));
+  const slotKeyVal = msg(3,
+    num(1, 5),
+    num(2, 1),
+    msg(4, num(1, 1), msg(100, num(1, 6))),
+    msg(105, str(1, nativeSaveSlotKey)));
+  const indexZeroVal = msg(3,
+    num(1, 2),
+    num(2, 1),
+    msg(4, num(1, 1), msg(100, num(1, 3))),
+    msg(102));
   const countPin = msg(4,
     msg(1, buildPinIndex(3, 0)),
     msg(2, buildPinIndex(3, 0)),
@@ -384,7 +400,7 @@ function buildProtocolWitnessGraphBody({
       pin(3, 0, 26, buildAffiliatedCompositePinValue(26, 10, structId), link(91))),
     nativeFamily(93, 128, 10, 73,
       pin(3, 0, 26, buildAffiliatedCompositePinValue(26, 10, structId), link(91)),
-      pin(3, 1, 3, msg(3, num(1, 2), msg(102))),
+      pin(3, 1, 3, indexZeroVal),
       pin(4, 0, 25, buildAffiliatedCompositePinValue(25, 10, structId))),
     nativeFamily(95, 169, 10, 47,
       countPin,
@@ -976,10 +992,26 @@ function verifyCandidateGil({candidatePath, expectedGraphId, expectedSlotKey, ex
     throw new Error('Found forbidden synthetic root tag 1000 in candidate GIL.');
   }
 
-  // Verify 9 structure role definitions in f10.f2 (server 8/25 + client 4/22) and 22 unique sequential f8 pin serials.
+  // Verify 9 structure role definitions in f10.f2 (server 8/25 + client 4/22) and 22 unique sequential f8 pin serials,
+  // plus universal CompositeDef pin invariants across all f10.f2 entries (f2=1 on every indexed pin, f4 on flow pins).
   const f10 = one(root, 10);
-  const roleDefs = messages(f10, 2)
-    .map(r => one(r, 1))
+  const allCompositeDefs = messages(f10, 2).map(r => one(r, 1));
+  for (const def of allCompositeDefs) {
+    const defId = Number(one(one(one(def, 4), 1), 5, 0));
+    const pins = fields(def).filter(p => p.wire === 2 && p.id >= 100 && p.id <= 106);
+    for (const p of pins) {
+      const pf = fields(p.data);
+      const hasIndex = pf.some(x => x.id === 3 && x.wire === 2);
+      const hasVisible = pf.some(x => x.id === 2 && x.wire === 0 && x.value === 1n);
+      if (hasIndex !== hasVisible) {
+        throw new Error(`CompositeDef ${defId} pin tag=${p.id} violates f2=1/f3 invariant (hasIndex=${hasIndex}, hasVisible=${hasVisible}).`);
+      }
+      if ((p.id === 100 || p.id === 101) && !pf.some(x => x.id === 4 && x.wire === 2)) {
+        throw new Error(`CompositeDef ${defId} flow pin tag=${p.id} is missing f4 field.`);
+      }
+    }
+  }
+  const roleDefs = allCompositeDefs
     .filter(def => {
       const link = fields(one(def, 107)).find(p => p.wire === 2);
       return link && [104, 105, 106].includes(link.id);
@@ -994,7 +1026,16 @@ function verifyCandidateGil({candidatePath, expectedGraphId, expectedSlotKey, ex
     const link = fields(one(def, 107)).find(p => p.wire === 2);
     const role = link.id;
     const pins = fields(def).filter(p => p.wire === 2 && p.id >= 100 && p.id <= 106);
-    for (const p of pins) roleSerials.push(Number(one(p.data, 8, 0)));
+    for (const p of pins) {
+      roleSerials.push(Number(one(p.data, 8, 0)));
+      const attr = fields(p.data).find(x => x.id === 5 && x.wire === 2);
+      if (attr && Number(one(attr.data, 1, 0)) === 13) {
+        const structPinName = utf8.decode(one(p.data, 1));
+        if (structPinName !== 'RunSave') {
+          throw new Error(`Role ${gt}/${role} struct pin name is "${structPinName}", expected "RunSave".`);
+        }
+      }
+    }
     const expectedListType = gt === 20000 ? 8 : 4;
     const expectedStructType = gt === 20000 ? 25 : 22;
     if (role === 104 || role === 105) {

@@ -140,12 +140,13 @@ test('buildNativeSaveExperimentGil produces protocol-complete CN 7.2 5x100 int_l
         assert.equal(messages(def, 101).length, 1);
         const inputs = messages(def, 102);
         assert.equal(inputs.length, 4);
-        assert.deepEqual(inputs.map(p => utf8.decode(one(p, 1))), ['结构体', '修改对象', 'data', '是否设置_data']);
+        assert.deepEqual(inputs.map(p => utf8.decode(one(p, 1))), ['RunSave', '修改对象', 'data', '是否设置_data']);
         assert.equal(Number(one(one(inputs[0], 4), 3, 0)), 25);
         assert.equal(Number(one(one(inputs[2], 4), 3, 0)), 8);
       } else {
         const listPin = role === 104 ? one(def, 102) : one(def, 103);
         const structPin = role === 104 ? one(def, 103) : one(def, 102);
+        assert.equal(utf8.decode(one(structPin, 1)), 'RunSave');
         assert.equal(Number(one(one(listPin, 4), 3, 0)), 8);
         assert.equal(Number(one(one(structPin, 4), 3, 0)), 25);
       }
@@ -154,6 +155,7 @@ test('buildNativeSaveExperimentGil produces protocol-complete CN 7.2 5x100 int_l
       assert.equal(Number(one(alt, 5, 0)), role === 104 ? 1060 : 1061);
       const listPin = role === 104 ? one(def, 102) : one(def, 103);
       const structPin = role === 104 ? one(def, 103) : one(def, 102);
+      assert.equal(utf8.decode(one(structPin, 1)), 'RunSave');
       assert.equal(Number(one(one(listPin, 4), 3, 0)), 4, `Client gt=${gt} int_list must use ClientTypeId 4`);
       assert.equal(Number(one(one(structPin, 4), 3, 0)), 22, `Client gt=${gt} struct must use ClientTypeId 22`);
     }
@@ -166,17 +168,34 @@ test('buildNativeSaveExperimentGil produces protocol-complete CN 7.2 5x100 int_l
   ]);
   assert.deepEqual([...seenSerials].sort((a, b) => a - b), Array.from({length: 22}, (_, i) => i + 1));
 
-  // Global uniqueness across ALL 29 f10.f2 definitions (9 struct roles + 20 signal defs):
-  // zero collisions across definition nodeIds and all f8 pin serials.
+  // Global uniqueness and CompositeDef pin invariants across ALL 29 f10.f2 definitions (9 struct roles + 20 signal defs):
+  // - zero collisions across definition nodeIds and all f8 pin serials
+  // - every indexed pin (carrying f3 NodePin.Index) MUST carry f2=1 (regression guard against omitted f2=0)
+  // - every f100/f101 flow pin MUST carry f4 (empty or description)
   const allDefs = messages(f10, 2).flatMap(r => messages(r, 1));
   assert.equal(allDefs.length, 29);
   const allDefNodeIds = allDefs.map(def => Number(one(one(one(def, 4), 1), 5, 0)));
   assert.equal(new Set(allDefNodeIds).size, allDefNodeIds.length, 'All 29 f10.f2 definition nodeIds must be globally unique');
   const allDefPinSerials = [];
   for (const def of allDefs) {
+    const defId = Number(one(one(one(def, 4), 1), 5, 0));
     const pins = fields(def).filter(p => p.wire === 2 && p.id >= 100 && p.id <= 106);
     for (const p of pins) {
       allDefPinSerials.push(Number(one(p.data, 8, 0)));
+      const pf = fields(p.data);
+      const hasIndex = pf.some(x => x.id === 3 && x.wire === 2);
+      const hasVisible = pf.some(x => x.id === 2 && x.wire === 0 && x.value === 1n);
+      assert.equal(
+        hasVisible,
+        hasIndex,
+        `CompositeDef ${defId} pin tag=${p.id} must have f2=1 iff f3 NodePin.Index is present`,
+      );
+      if (p.id === 100 || p.id === 101) {
+        assert.ok(
+          pf.some(x => x.id === 4 && x.wire === 2),
+          `CompositeDef ${defId} flow pin tag=${p.id} must carry f4`,
+        );
+      }
     }
   }
   assert.ok(allDefPinSerials.length > 22);
@@ -253,6 +272,9 @@ test('buildNativeSaveExperimentGil produces protocol-complete CN 7.2 5x100 int_l
       const varName = namePin ? utf8.decode(one(one(one(namePin, 3), 105), 1)) : null;
       if (affiliated && !concrete) {
         assert.equal(varName, '1_chip_1');
+        const nameVal = one(namePin, 3);
+        assert.equal(optionalInt(nameVal, 2), 1, 'Native Get/Set slotKey pin.f3 must set alreadySetVal (f2=1)');
+        assert.equal(Number(one(one(one(nameVal, 4), 100), 1, 0)), 6, 'Native Get/Set slotKey pin.f3 must carry Server/String ItemType');
         if (genericId === 50) nativeGetCount++;
         else nativeSetCount++;
       } else if (varName === 'NS_LAST_REQ_ID') {
